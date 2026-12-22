@@ -1,0 +1,196 @@
+"""
+Track a real ball from one fixed, calibrated camera and say where to meet it.
+
+    # 1. calibrate: list known court points and where they appear in the image
+    python -m rebounder.app calibrate landmarks.yaml -o station.yaml
+    # 2. replay a recording (every frame, in order), or run live
+    python -m rebounder.app track station.yaml --video shot.mp4 [--show out.mp4]
+    python -m rebounder.app track station.yaml --passer-config configs/rpi.yaml --udp 192.168.1.50:5005
+
+landmarks.yaml:
+    size: [1536, 864]
+    hfov_deg: 102
+    dist: [0, 0, 0, 0]            # OpenCV k1 k2 p1 p2; measure with a chessboard
+    points:                       # world metres -> pixel, 6 or more, not all on the floor
+      - {world: [1.2,  0.9, 3.95], pixel: [812, 140]}   # board top corner
+
+Each output line is JSON: the ball, and the plan for the robot. This only
+prints and sends; nothing here drives a motor.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import socket
+from typing import Iterator, Tuple
+
+import cv2
+import numpy as np
+import yaml
+
+from .config import load_config
+from .detector import BallDetector
+from .dynamics import BallDynamics
+from .geometry import Camera
+from .intercept import plan
+from .tracker import BallTracker
+
+
+def save_camera(cam: Camera, path: str) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.safe_dump({"f": cam.f, "cx": cam.cx, "cy": cam.cy, "R": cam.R.tolist(),
+                        "pos": [float(p) for p in cam.pos], "size": list(cam.size),
+                        "dist": [float(d) for d in cam.dist]}, f)
+
+
+def load_camera(path: str) -> Camera:
+    with open(path, encoding="utf-8") as f:
+        d = yaml.safe_load(f)
+    return Camera(d["f"], d["cx"], d["cy"], np.array(d["R"]), np.array(d["pos"]),
+                  tuple(d["size"]), tuple(d["dist"]))
+
+
+def calibrate(src: str, dst: str) -> Camera:
+    with open(src, encoding="utf-8") as f:
+        d = yaml.safe_load(f)
+    world = [p["world"] for p in d["points"]]
+    pixels = [p["pixel"] for p in d["points"]]
+    cam = Camera.from_landmarks(world, pixels, d["hfov_deg"], d["size"],
+                                d.get("dist", (0, 0, 0, 0)))
+    for w, e in zip(world, cam.reprojection_error(world, pixels)):
+        print(f"  {w}: {e:5.1f} px off")
+    print(f"camera at x={cam.pos[0]:.2f} y={cam.pos[1]:.2f} z={cam.pos[2]:.2f} m "
+          "(check this with a tape measure)")
+    save_camera(cam, dst)
+    return cam
+
+
+def video_frames(path: str) -> Iterator[Tuple[float, np.ndarray]]:
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        raise RuntimeError(f"Could not open video {path}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    i = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            cap.release()
+            return
+        yield i / fps, frame
+        i += 1
+
+
+def camera_frames(passer_config: str) -> Iterator[Tuple[float, np.ndarray]]:
+    from passer.config import load_config as load_passer
+    from passer.vision.camera import CameraThread, make_camera_source
+
+    cam = CameraThread(make_camera_source(load_passer(passer_config).camera)).start()
+    last = 0
+    try:
+        while cam.running:
+            pair = cam.get(last)
+            if pair is not None:
+                last = pair.frame_id
+                yield pair.timestamp, pair.main
+    finally:
+        cam.stop()
+
+
+class RebounderPipeline:
+    """Frame in, ball estimate and robot plan out."""
+
+    def __init__(self, cam: Camera, cfg, robot_pose):
+        self.cam, self.cfg, self.pose = cam, cfg, robot_pose
+        self.det = BallDetector(cfg.detector)
+        self.tracker = BallTracker(cfg)
+        self.dyn = BallDynamics(cfg)
+
+    def step(self, t: float, frame: np.ndarray) -> dict:
+        tr, expect = self.tracker, None
+        if tr.ready:
+            tr.advance(t)
+            u, v, r = self.cam.project(tr.x[:3], self.dyn.r)[0]
+            expect = (u, v, r)
+        dets = self.det.detect(frame, self.cam, expect)
+        tr.update(t, self.cam, dets)
+        out = {"t": round(t, 3), "detections": len(dets), "ball": None, "plan": None}
+        if not tr.ready:
+            return out
+        out["ball"] = [round(float(q), 3) for q in tr.x]
+        if tr.loose:
+            pc = self.cfg.planner
+            path = self.dyn.path(tr.x, tr.bounced, pc.horizon_s, pc.dt)
+            p = plan(path, self.pose, 0.0, self.cfg)
+            if p is not None:
+                out["plan"] = {"mode": p.mode, "in_s": round(p.t, 2),
+                               "meet": [round(float(q), 2) for q in p.ball],
+                               "robot": [*(round(float(q), 2) for q in p.goal),
+                                         round(p.heading, 3)],
+                               "speed": round(p.speed, 2)}
+        return out
+
+
+def annotate(frame: np.ndarray, out: dict, cam: Camera, radius: float) -> np.ndarray:
+    img = frame.copy()
+    if out["ball"]:
+        u, v, r = cam.project(np.array(out["ball"][:3]), radius)[0]
+        cv2.circle(img, (int(u), int(v)), int(r) + 4, (0, 255, 0), 2)
+        cv2.putText(img, "x %.1f y %.1f z %.1f m" % tuple(out["ball"][:3]), (20, 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+    if out["plan"]:
+        u, v, _ = cam.project(np.array([*out["plan"]["meet"], 0.0]), radius)[0]
+        cv2.drawMarker(img, (int(u), int(v)), (255, 0, 255), cv2.MARKER_TILTED_CROSS, 30, 3)
+        cv2.putText(img, f"{out['plan']['mode']} in {out['plan']['in_s']:.1f} s", (20, 80),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 0, 255), 2)
+    return img
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("calibrate")
+    c.add_argument("landmarks")
+    c.add_argument("-o", "--out", required=True)
+    r = sub.add_parser("track")
+    r.add_argument("camera", help="file written by calibrate")
+    src = r.add_mutually_exclusive_group(required=True)
+    src.add_argument("--video")
+    src.add_argument("--passer-config", help="live, using this file's camera section")
+    r.add_argument("--config", help="YAML with values that differ from rebounder/config.py")
+    r.add_argument("--robot", type=float, nargs=3, default=(3.2, 3.0, -110.0),
+                   metavar=("X", "Y", "DEG"), help="where the robot waits")
+    r.add_argument("--udp", help="host:port to send each line to")
+    r.add_argument("--show", help="write an annotated video here")
+    a = ap.parse_args(argv)
+    if a.cmd == "calibrate":
+        calibrate(a.landmarks, a.out)
+        return
+
+    cfg, cam = load_config(a.config), load_camera(a.camera)
+    pipe = RebounderPipeline(cam, cfg, (a.robot[0], a.robot[1], math.radians(a.robot[2])))
+    sock = addr = writer = None
+    if a.udp:
+        host, port = a.udp.rsplit(":", 1)
+        sock, addr = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(port))
+    for t, frame in video_frames(a.video) if a.video else camera_frames(a.passer_config):
+        if (frame.shape[1], frame.shape[0]) != tuple(cam.size):
+            raise SystemExit(f"frames are {frame.shape[1]}x{frame.shape[0]} but the camera was "
+                             f"calibrated at {cam.size[0]}x{cam.size[1]}")
+        out = pipe.step(t, frame)
+        line = json.dumps(out)
+        print(line, flush=True)
+        if sock:
+            sock.sendto(line.encode(), addr)
+        if a.show:
+            if writer is None:
+                writer = cv2.VideoWriter(a.show, cv2.VideoWriter_fourcc(*"mp4v"), 30, cam.size)
+            writer.write(annotate(frame, out, cam, cfg.ball.diameter_m / 2))
+    if writer:
+        writer.release()
+
+
+if __name__ == "__main__":
+    main()

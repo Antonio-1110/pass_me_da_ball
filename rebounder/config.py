@@ -1,0 +1,105 @@
+"""
+config.py
+
+Every tunable of the rebound tracker. Values marked ASSUMED have not been
+measured on the real ball, court or robot: replace them when they have.
+
+World frame (metres), same as the Blender animation: origin on the baseline
+under the middle of the backboard, +x into the court, +y to the left when
+looking from the baseline into the court, z up.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+from passer.config import BallConfig, _merge
+
+# FIBA 2026 equipment rules: ring top at 3.05 m, inside diameter 450-459 mm,
+# inner edge 151 mm from a board face that is 1.2 m inside the baseline.
+RIM = (1.577, 0.0, 3.05)
+
+
+@dataclass
+class DynamicsConfig:
+    # A FIBA ball dropped from 1.8 m comes back to 1.035-1.085 m, so
+    # e = sqrt(1.06 / 1.8). A soft ball or an outdoor court is lower.
+    restitution: float = 0.77
+    # Fraction of horizontal speed kept at the FIRST floor bounce. A hollow
+    # ball that lands without spin and grips keeps 3/5; topspin keeps more,
+    # backspin less. After that it spins at rolling speed and keeps it all.
+    first_bounce_keep: float = 0.65
+    settle_mps: float = 0.35         # rebounds slower than this become rolling
+    roll_decel_mps2: float = 0.20    # ASSUMED: time a rolling ball on your court
+
+
+@dataclass
+class TrackerConfig:
+    # 1-sigma ball centre error (px). The detector is good to 1-2 px; the rest
+    # covers a camera pose that is a fraction of a degree off (0.3 deg = 3 px).
+    pixel_noise: float = 5.0
+    radius_noise_frac: float = 0.08  # 1-sigma apparent radius error, plus 1 px
+    accel_noise: float = 2.0         # unmodelled acceleration: spin lift, drag error (m/s^2)
+    roll_accel_noise: float = 0.5
+    gate: float = 25.0               # squared Mahalanobis distance to accept a detection
+    # Detections in a row outside the gate that mean "it hit something", not noise.
+    hits_for_deflection: int = 3
+    deflection_speed: float = 3.0    # velocity 1-sigma after hitting rim, board or player (m/s)
+    min_updates: int = 8             # before the track is trusted
+    lost_after_s: float = 0.7
+
+
+@dataclass
+class RobotConfig:
+    """From the Dec 2026 robot design. The robot is not built, so all ASSUMED."""
+    v_max: float = 2.0
+    a_max: float = 1.5
+    w_max: float = 3.0               # rad/s
+    alpha_max: float = 6.0           # rad/s^2
+    mouth_m: float = 0.55            # axle to ball centre when the ball enters the funnel
+    pocket_m: float = 0.39           # axle to ball centre once seated
+    # The roller's underside is at 0.22 m, so a ball bouncing higher than
+    # this (centre height) hits the roller instead of going under it.
+    max_ball_z: float = 0.16
+    max_closing_mps: float = 1.2     # ball speed relative to the pocket
+    max_lateral_mps: float = 0.35    # sideways ball speed relative to the pocket
+    margin_s: float = 0.15           # be there this early
+
+
+@dataclass
+class PlannerConfig:
+    horizon_s: float = 8.0
+    dt: float = 0.04
+    x_range: tuple = (-1.5, 14.0)    # where the robot may drive; FIBA courts have 2 m of run-off
+    y_range: tuple = (-9.0, 9.0)
+    player_keepout_m: float = 1.5    # never collect a ball this close to the player
+
+
+@dataclass
+class DetectorConfig:
+    # OpenCV HSV, hue 0-179. ASSUMED: tune on your ball and your lights.
+    hsv_low: tuple = (3, 110, 60)
+    hsv_high: tuple = (20, 255, 255)
+    motion_threshold: int = 18       # grey-level change that counts as moving
+    min_radius_px: float = 3.0
+    min_fill: float = 0.6            # blob area / enclosing circle area
+
+
+@dataclass
+class Config:
+    ball: BallConfig = field(default_factory=BallConfig)
+    dynamics: DynamicsConfig = field(default_factory=DynamicsConfig)
+    tracker: TrackerConfig = field(default_factory=TrackerConfig)
+    robot: RobotConfig = field(default_factory=RobotConfig)
+    planner: PlannerConfig = field(default_factory=PlannerConfig)
+    detector: DetectorConfig = field(default_factory=DetectorConfig)
+
+
+def load_config(path: Optional[str] = None) -> Config:
+    cfg = Config()
+    if path:
+        import yaml
+        with open(path, encoding="utf-8") as f:
+            _merge(cfg, yaml.safe_load(f) or {})
+    return cfg
