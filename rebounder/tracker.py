@@ -55,6 +55,15 @@ class BallTracker:
     def ready(self) -> bool:
         return self.x is not None and self.n >= self.c.min_updates
 
+    def expect(self, t: float, cam: Camera):
+        """(u, v, r) where the ball should appear at time t, or None. Changes nothing."""
+        if not self.ready:
+            return None
+        S = self.x[None]
+        for _ in range(int(np.ceil(max(t - self.t, 0.0) / self.MAX_STEP))):
+            S, _ = self.dyn.step(S, self.MAX_STEP, self.bounced)
+        return tuple(cam.project(S[:, :3], self.dyn.r)[0]) if cam.sees(S[0, :3]) else None
+
     # -- filter ------------------------------------------------------------
     def _points(self) -> np.ndarray:
         P = 0.5 * (self.P + self.P.T) + 1e-9 * np.eye(6)

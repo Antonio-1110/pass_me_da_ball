@@ -9,36 +9,41 @@ from rebounder.config import RIM, Config
 from rebounder.dynamics import BallDynamics
 from rebounder.geometry import Camera
 from rebounder.intercept import plan
-from rebounder.sim import STATION, random_shot, run_shot
+from rebounder.detector import BallDetector
+from rebounder.sim import RealBall, run_shot
 from rebounder.tracker import BallTracker, Detection
 
 R = 0.12
+HOME = (3.2, 3.0, -2.06)           # parked, facing the hoop
+MOUNT = Camera.on_robot(Config().robot)
+CAM = MOUNT.at(HOME)
 
 
 def test_projection_round_trip():
-    cam = Camera.looking_at(*STATION)
-    p = np.array([3.0, 0.5, 1.0])
+    cam = CAM
+    p = np.array([2.0, 0.5, 1.0])
     u, v, r = cam.project(p, R)[0]
     assert cam.sees(p)
     assert cam.locate(u, v, r, R) == pytest.approx(p, abs=1e-6)
-    left, right = cam.project(np.array([[2.0, 0, 1], [4.0, 0, 1]]), R)[:, 0]
-    assert left > right              # from +y looking to -y, +x is on the left
+    left, right = MOUNT.project(np.array([[3.0, 1, 1], [3.0, -1, 1]]), R)[:, 0]
+    assert left < MOUNT.cx < right   # +y is to the robot's left
 
 
 def test_calibration_recovers_the_camera(tmp_path):
-    true = Camera.looking_at(*STATION)
+    pose = (7.5, 0.5, 180.0)         # far enough back to see the whole board
+    true = MOUNT.at((*pose[:2], np.pi))
     world = [[1.2, .9, 3.95], [1.2, -.9, 3.95], [1.2, .9, 2.9], [1.2, -.9, 2.9],
              list(RIM), [5.8, 2.45, 0], [5.8, -2.45, 0], [0, -2.45, 0]]
     rng = np.random.default_rng(0)
     px = true.project(np.array(world), R)[:, :2] + rng.normal(0, 1.0, (len(world), 2))
     f = tmp_path / "l.yaml"
-    f.write_text(json.dumps({"size": [1536, 864], "hfov_deg": 102, "points": [
+    f.write_text(json.dumps({"robot": pose, "size": [1536, 864], "hfov_deg": 102, "points": [
         {"world": w, "pixel": p.tolist()} for w, p in zip(world, px)]}))
     calibrate(str(f), str(tmp_path / "cam.yaml"))
     cam = load_camera(str(tmp_path / "cam.yaml"))
-    assert cam.pos == pytest.approx(true.pos, abs=0.1)
-    assert cam.project(np.array([3., 0, 0.12]), R)[0] == pytest.approx(
-        true.project(np.array([3., 0, 0.12]), R)[0], abs=4)
+    assert cam.pos == pytest.approx(MOUNT.pos, abs=0.1)
+    ahead = np.array([3.0, 0.5, R])
+    assert cam.project(ahead, R)[0] == pytest.approx(MOUNT.project(ahead, R)[0], abs=5)
 
 
 def test_bounce_height_matches_the_fiba_drop_test():
@@ -74,25 +79,26 @@ def _track(cams, seconds=0.5, deflect_at=None):
 
 
 def test_one_camera_gives_3d_position_and_velocity():
-    tr, truth = _track([Camera.looking_at(*STATION)])
+    tr, truth = _track([CAM])
     assert tr.ready
     assert np.linalg.norm(tr.x[:3] - truth[:3]) < 0.25    # 5 m away; mostly range error
     assert np.linalg.norm(tr.x[3:] - truth[3:]) < 0.6
 
 
 def test_deflection_is_relearned():
-    tr, truth = _track([Camera.looking_at(*STATION)], 0.9, deflect_at=0.4)
+    tr, truth = _track([CAM], 0.9, deflect_at=0.4)
     assert tr.ready
-    assert np.linalg.norm(tr.x[:3] - truth[:3]) < 0.25
-    error = np.abs(tr.x[3:] - truth[3:])
-    assert max(error[0], error[2]) < 0.4     # across the view: good within half a second
-    assert error[1] < 1.5                    # along it (y here): one camera needs longer
+    view = (truth[:3] - CAM.pos) / np.linalg.norm(truth[:3] - CAM.pos)
+    for error, across, along in ((tr.x[:3] - truth[:3], 0.1, 0.5), (tr.x[3:] - truth[3:], 0.5, 1.5)):
+        depth = error @ view             # one camera needs longer to relearn this
+        assert abs(depth) < along
+        assert np.linalg.norm(error - depth * view) < across
 
 
 def test_false_detections_do_not_move_the_track():
-    tr, truth = _track([Camera.looking_at(*STATION)])
+    tr, truth = _track([CAM])
     before = tr.x.copy()
-    cam = Camera.looking_at(*STATION)
+    cam = CAM
     tr.update(tr.t, cam, [Detection(50, 50, 30)])
     tr.update(tr.t, cam, [Detection(1400, 800, 5)])
     assert tr.x == pytest.approx(before)
@@ -134,32 +140,51 @@ def test_closed_loop_collects_what_it_should():
 
 def _render(cam, p, bg):
     img = bg.copy()
-    if p[0] < 90:                    # shaded ball
+    if cam.sees(p):                  # shaded ball
         u, v, r = cam.project(p, R)[0]
         c = (int(u * 16), int(v * 16))
-        cv2.circle(img, c, int(r * 16), (30, 95, 215), -1, cv2.LINE_AA, 4)
-        cv2.circle(img, (c[0], c[1] - int(r * 5)), int(r * 8), (50, 125, 240), -1, cv2.LINE_AA, 4)
+        cv2.circle(img, c, int(r * 16), (18, 75, 205), -1, cv2.LINE_AA, 4)
+        cv2.circle(img, (c[0], c[1] - int(r * 5)), int(r * 8), (35, 95, 235), -1, cv2.LINE_AA, 4)
     return img
 
 
-def test_video_to_plan(tmp_path):
-    """Rendered frames through the real detector, tracker and planner."""
-    cfg = Config()
-    cam = Camera.looking_at(*STATION)
+def _background():
     rng = np.random.default_rng(3)
-    bg = cv2.resize(rng.integers(90, 150, (54, 96, 3), np.uint8), cam.size)
-    ball, _ = random_shot(cfg, np.random.default_rng([3, 1]))
-    pipe = RebounderPipeline(cam, cfg, (3.2, 3.0, -1.9))
+    bg = cv2.resize(rng.integers(90, 150, (54, 96, 3), np.uint8), CAM.size)
+    bg[600:] = (92, 140, 190)        # wooden floor
+    return bg
+
+
+def test_detector_while_driving_needs_no_motion():
+    img = _render(CAM, [1.8, 0.4, R], _background())
+    u, v, r = CAM.project(np.array([1.8, 0.4, R]), R)[0]
+    img[int(v) - 2:int(v) + 2] = (18, 75, 205)       # an orange line runs behind it
+    det = BallDetector(Config().detector)
+    found = det.detect(img, CAM, parked=False)
+    assert len(found) == 1
+    assert (found[0].u, found[0].v) == pytest.approx((u, v), abs=2)
+    assert found[0].r == pytest.approx(r, rel=0.15)
+
+
+@pytest.mark.parametrize("speed", [0.0, 0.8])
+def test_video_to_plan(speed):
+    """Rendered frames through the real detector, tracker and planner, parked and driving."""
+    cfg, bg = Config(), _background()
+    ball = RealBall(cfg, [1.9, 0.2, 3.1], [1.0, 0.4, 0.5], [0, 0, 0], np.random.default_rng(1))
+    pipe = RebounderPipeline(MOUNT, cfg)
     errors, plans = [], []
-    for i in range(240):
-        frame = _render(cam, ball.p, bg)
-        frame = cv2.add(frame, rng.integers(0, 6, frame.shape, np.uint8))
-        out = pipe.step(i / 60, frame)
+    for i in range(75):
+        x, y, th = HOME
+        d = speed * i / 30
+        pose = (x + d * np.cos(th), y + d * np.sin(th), th)
+        cam = MOUNT.at(pose)
+        # everything moves in the picture when the robot does
+        out = pipe.step(i / 30, _render(cam, ball.p, np.roll(bg, int(20 * d), axis=1)), pose, speed)
         if out["ball"] and cam.sees(ball.p):
             errors.append(np.linalg.norm(np.array(out["ball"][:3]) - ball.p))
         plans.append(out["plan"])
-        for _ in range(8):
+        for _ in range(17):
             ball.step()
-    assert len(errors) > 100
+    assert len(errors) > (30 if speed == 0 else 15)      # driving at it, it leaves the view
     assert np.median(errors) < 0.25
     assert any(plans)

@@ -9,11 +9,13 @@ only ever sees a plain pinhole camera.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Sequence, Tuple
 
 import cv2
 import numpy as np
+
+from .config import RobotConfig
 
 
 @dataclass
@@ -35,6 +37,20 @@ class Camera:
         R = np.array([x, np.cross(z, x), z])
         f = size[0] / 2 / math.tan(math.radians(hfov_deg / 2))
         return cls(f, size[0] / 2, size[1] / 2, R, pos, size)
+
+    @classmethod
+    def on_robot(cls, rc: RobotConfig, size=(1536, 864)) -> "Camera":
+        """The front camera as designed, in the ROBOT frame (x forward, y left, axle origin)."""
+        p = math.radians(rc.camera_pitch_deg)
+        pos = np.array([rc.camera_x, 0.0, rc.camera_z])
+        return cls.looking_at(pos, pos + [math.cos(p), 0.0, math.sin(p)], size=size)
+
+    def at(self, pose) -> "Camera":
+        """This robot-frame camera in the world, with the robot at pose (x, y, heading)."""
+        x, y, th = pose
+        c, s = math.cos(th), math.sin(th)
+        W = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        return replace(self, R=self.R @ W.T, pos=W @ self.pos + [x, y, 0.0])
 
     @property
     def K(self) -> np.ndarray:

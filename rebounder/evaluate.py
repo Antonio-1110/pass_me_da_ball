@@ -1,8 +1,8 @@
 """
-Compare camera setups and strategies on the same simulated shots.
+Compare "wait until the ball is slow" with "predict" on the same simulated shots.
 
-    python -m rebounder.evaluate                    # all setups, 100 shots each
-    python -m rebounder.evaluate --shots 20 --setup station+robot
+    python -m rebounder.evaluate                    # 100 shots each
+    python -m rebounder.evaluate --shots 40 --barrier
 """
 
 import argparse
@@ -13,7 +13,7 @@ from multiprocessing import Pool
 import numpy as np
 
 from .config import load_config
-from .sim import SETUPS, run_shot
+from .sim import run_shot
 
 
 def summarise(results) -> dict:
@@ -34,25 +34,20 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--shots", type=int, default=100)
     ap.add_argument("--first-seed", type=int, default=0)
-    ap.add_argument("--setup", choices=list(SETUPS))
-    ap.add_argument("--home", type=float, nargs=2, default=(3.2, 3.0), help="robot waiting spot x y")
     ap.add_argument("--barrier", action="store_true", help="wall or fence around the area")
     ap.add_argument("--config", help="YAML with values that differ from config.py")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
-    cases = [(a.setup, True)] if a.setup else \
-        [("robot", False), ("station+robot", False)] + [(s, True) for s in SETUPS]
     cols = None
     seeds = range(a.first_seed, a.first_seed + a.shots)
     with Pool() as pool:
-        for setup, predictive in cases:
-            f = partial(run_shot, setup=setup, predictive=predictive, home=tuple(a.home),
-                        barrier=a.barrier, cfg=cfg)
+        for predictive in (False, True):
+            f = partial(run_shot, predictive=predictive, barrier=a.barrier, cfg=cfg)
             s = summarise(pool.map(f, seeds, chunksize=4))
             if cols is None:
                 cols = list(s)
-                print(f"{'cameras':17}{'strategy':10}" + "".join(f"{c:>10}" for c in cols))
-            print(f"{setup:17}{'predict' if predictive else 'wait':10}"
+                print(f"{'strategy':10}" + "".join(f"{c:>10}" for c in cols))
+            print(f"{'predict' if predictive else 'wait':10}"
                   + "".join(f"{s[c]:>10.2f}" if isinstance(s[c], float) else f"{s[c]:>10}"
                             for c in cols), flush=True)
 

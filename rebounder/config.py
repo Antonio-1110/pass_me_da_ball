@@ -65,6 +65,12 @@ class RobotConfig:
     max_closing_mps: float = 1.2     # ball speed relative to the pocket
     max_lateral_mps: float = 0.35    # sideways ball speed relative to the pocket
     margin_s: float = 0.15           # be there this early
+    # Where it waits, facing the hoop (x, y).
+    home: tuple = (3.2, 3.0)
+    # Front camera: Camera Module 3 Wide on the mast, relative to the axle.
+    camera_x: float = -0.03
+    camera_z: float = 0.62
+    camera_pitch_deg: float = 0.0    # + looks up
 
 
 @dataclass
@@ -79,11 +85,14 @@ class PlannerConfig:
 @dataclass
 class DetectorConfig:
     # OpenCV HSV, hue 0-179. ASSUMED: tune on your ball and your lights.
-    hsv_low: tuple = (3, 110, 60)
-    hsv_high: tuple = (20, 255, 255)
-    motion_threshold: int = 18       # grey-level change that counts as moving
-    min_radius_px: float = 3.0
-    min_fill: float = 0.6            # blob area / enclosing circle area
+    hsv_low: tuple = (1, 80, 60)
+    hsv_high: tuple = (11, 255, 255)
+    motion_threshold: int = 18       # change in any colour channel that counts as moving
+    min_moving: float = 0.4          # share of the blob's box that has to be moving
+    min_radius_px: float = 5.0
+    min_fill: float = 0.6            # blob area / fitted ellipse area, robot parked
+    max_stretch: float = 1.8         # long / short axis; about 1.5 in the corners of a 102 deg lens
+    min_fill_driving: float = 0.75   # stricter: there is no motion test then
 
 
 @dataclass

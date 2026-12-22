@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -118,57 +118,38 @@ def random_shot(cfg: Config, rng: np.random.Generator) -> Tuple[RealBall, np.nda
 
 
 # ---------------------------------------------------------------------------
-STATION = ((2.5, 4.2, 1.6), (2.9, 0.0, 1.5))          # position, looking at
-STATION_2 = ((3.1, 4.2, 1.6), (3.5, 0.0, 1.5))        # 0.6 m apart on the same frame
-ACROSS = ((2.5, -4.2, 1.6), (2.9, 0.0, 1.5))          # tripod on the other side
-
-SETUPS = {                                            # fixed cameras, robot camera?
-    "robot": ((), True),
-    "station": ((STATION,), False),
-    "station+robot": ((STATION,), True),
-    "stereo+robot": ((STATION, STATION_2), True),
-    "two sides+robot": ((STATION, ACROSS), True),
-}
-
-
 class SimCamera:
-    """What a camera reports, and what the tracker BELIEVES about that camera."""
+    """What the robot's camera reports, and what the tracker BELIEVES about it."""
 
-    def __init__(self, rng, pos=None, target=None, fps=60.0):
-        self.rng, self.fps, self.next = rng, fps, rng.uniform(0, 1 / fps)
-        self.on_robot = pos is None
-        self.believed = None if self.on_robot else Camera.looking_at(pos, target)
+    FPS = 30.0
+
+    def __init__(self, cfg: Config, rng: np.random.Generator):
+        self.rng, self.next = rng, rng.uniform(0, 1 / self.FPS)
+        self.mount = Camera.on_robot(cfg.robot)
         self.rot_err = np.radians(rng.normal(0, 0.3, 3))
         self.pos_err = rng.normal(0, 0.02, 3)
         self.size_bias = rng.normal(1.0, 0.04)
         self.blind_until = 0.0
 
-    @staticmethod
-    def robot_view(pose) -> Camera:
-        x, y, th = pose
-        c, s = math.cos(th), math.sin(th)
-        p = np.array([x - 0.3 * c, y - 0.3 * s, 0.6])
-        return Camera.looking_at(p, p + np.array([c, s, 0.0]))
-
-    def look(self, t: float, ball: RealBall, pose) -> Tuple[Camera, List[Detection]]:
+    def look(self, t: float, ball: RealBall, pose, vel, odo, tracker) -> Tuple[Camera, List[Detection]]:
         rng = self.rng
-        believed = self.robot_view(pose) if self.on_robot else self.believed
-        rx, ry, rz = self.rot_err
+        shake = np.radians(rng.normal(0, 0.15, 3)) * min(1.0, abs(vel[0]) + abs(vel[1]))
+        rx, ry, rz = self.rot_err + shake
         tilt = np.array([[1, -rz, ry], [rz, 1, -rx], [-ry, rx, 1]])
-        true = Camera(believed.f, believed.cx, believed.cy, tilt @ believed.R,
-                      believed.pos + self.pos_err, believed.size)
+        true = self.mount.at(pose)
+        true = replace(true, R=tilt @ true.R, pos=true.pos + self.pos_err)
         out = []
-        if rng.random() < 0.25 / self.fps:            # somebody walks past, ~every 4 s
+        if rng.random() < 0.25 / self.FPS:            # somebody walks past, ~every 4 s
             self.blind_until = t + rng.uniform(0.1, 0.4)
         if t > self.blind_until and rng.random() < 0.92 and true.sees(ball.p):
             u, v, r = true.project(ball.p, ball.r)[0]
-            blur = 1 + 0.02 * np.linalg.norm(ball.v)
+            blur = 1 + 0.02 * np.linalg.norm(ball.v) + 0.3 * abs(vel[1])
             if r > 3:
                 out.append(Detection(u + rng.normal(0, 1.2 * blur), v + rng.normal(0, 1.2 * blur),
                                      max(2.0, r * self.size_bias + rng.normal(0, 0.8 * blur))))
         if rng.random() < 0.03:                       # something else that looks like a ball
             out.append(Detection(rng.uniform(0, 1536), rng.uniform(0, 864), rng.uniform(4, 40)))
-        return believed, out
+        return self.mount.at(pose + odo), out
 
 
 @dataclass
@@ -183,21 +164,21 @@ class Result:
     log: list = field(default_factory=list)
 
 
-def run_shot(seed: int, setup: str = "station+robot", predictive: bool = True,
-             cfg: Optional[Config] = None, home=(3.2, 3.0), latency: float = 0.06,
+def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, latency: float = 0.06,
              t_max: float = 20.0, barrier: bool = False,
-             keep_log: bool = False) -> Result:
+             keep_log: bool = False, camera=None) -> Result:
     """
     One shot from release until the robot has the ball. predictive=False is
     the Dec 10 design: stay parked until the ball has slowed below 1 m/s.
     barrier=True puts a wall or fence around the drivable area.
+    camera: something with FPS, next and look() to use instead of SimCamera,
+    e.g. one that renders and searches real images.
     """
     cfg = cfg or Config()
     rc = cfg.robot
     ball, player = random_shot(cfg, np.random.default_rng([seed, 1]))
     rng = np.random.default_rng([seed, 2])
-    fixed, on_robot = SETUPS[setup]
-    cams = [SimCamera(rng, *c) for c in fixed] + ([SimCamera(rng, fps=30.0)] if on_robot else [])
+    cam, home = camera or SimCamera(cfg, rng), rc.home
 
     tr, dyn = BallTracker(cfg), BallDynamics(cfg)
     pose = np.array([*home, math.atan2(RIM[1] - home[1], RIM[0] + 0.5 - home[0])])
@@ -220,17 +201,17 @@ def run_shot(seed: int, setup: str = "station+robot", predictive: bool = True,
         if not res.t_loose and np.linalg.norm(ball.v - v0) > 0.3:
             res.t_loose = t
 
-        for c in cams:
-            if t >= c.next:
-                c.next += 1 / c.fps
-                cam, dets = c.look(t, ball, pose + odo)
-                inbox.append((t, cam, dets))
+        if t >= cam.next:
+            cam.next += 1 / cam.FPS
+            inbox.append((t, *cam.look(t, ball, pose, vel, odo, tr)))
         while inbox and t >= inbox[0][0] + latency:
             tr.update(*inbox.popleft())
 
         if t >= next_plan:
             next_plan += 0.1
             plan_, state = None, None
+            if tr.ready and not tr.loose:      # a shot on its way: remember where it is going
+                lost, seen = dyn.path(tr.x, tr.bounced, 2.0, cfg.planner.dt)[-1], t
             if tr.ready and tr.loose:
                 S, hit = dyn.step(tr.x[None], min(max(t - tr.t, 1e-4), 0.05), tr.bounced)
                 state, bounced = S[0], tr.bounced or bool(hit[0])
@@ -252,7 +233,7 @@ def run_shot(seed: int, setup: str = "station+robot", predictive: bool = True,
             if state is not None:
                 state = dyn.step(state[None], 0.02, True)[0][0]
                 cmd = drive(plan_, tuple(pose + odo), state, cfg)
-            elif lost is not None:
+            elif lost is not None and not tr.ready:
                 cmd = look_for(lost, t - seen, tuple(pose + odo), cfg)
             if keep_log:
                 res.log.append((t, *ball.p, *pose, *(tr.x[:3] if tr.x is not None else [np.nan] * 3),
