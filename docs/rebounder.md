@@ -81,10 +81,10 @@ Reproduce: `python -m rebounder.evaluate` (add `--barrier`, `--config`).
 
 ## Test on rendered pictures
 
-16 stills and one complete missed shot were rendered in Blender from the robot's camera, in the
+15 stills and one complete missed shot were rendered in Blender from the robot's camera, in the
 project's gym scene with a wooden floor.
 
-- **Stills**, treated as if the robot were driving: ball found in 13 of the 14 checked where it
+- **Stills**, treated as if the robot were driving: ball found in 13 of the 14 where it
   is in view.
 - **Full shot, closed loop** (192 frames at 30 fps): each frame was rendered from wherever the
   robot had driven to, searched by the real detector, and the robot steered on the result. It
