@@ -62,19 +62,20 @@ def plan(path: np.ndarray, pose: Tuple[float, float, float], speed: float, cfg: 
     """
     path: predicted ball states from BallDynamics.path, starting NOW.
     pose: robot axle x, y, heading. Returns None if the ball never gets low
-    inside the allowed area.
+    where the robot may take it.
     """
     rc, pc = cfg.robot, cfg.planner
     t = np.arange(len(path)) * pc.dt
-    b, v = path[:, :2], path[:, 3:5]
+    # A ball that seems to go through a wall has stopped against it; at 8 m the
+    # distance is easily half a metre off. Drive up to the edge and look again.
+    b = np.clip(path[:, :2], (pc.x_range[0], pc.y_range[0]), (pc.x_range[1], pc.y_range[1]))
+    v = np.where(b == path[:, :2], path[:, 3:5], 0.0)
     vb = np.linalg.norm(v, axis=1)
     here = np.array(pose[:2])
 
     ok = path[:, 2] <= rc.max_ball_z
     # The ball has to stay low while it passes from funnel to pocket.
     ok &= np.append(path[1:, 2], path[-1, 2]) <= rc.max_ball_z
-    ok &= (b[:, 0] > pc.x_range[0]) & (b[:, 0] < pc.x_range[1])
-    ok &= (b[:, 1] > pc.y_range[0]) & (b[:, 1] < pc.y_range[1])
     if player is not None:
         ok &= np.linalg.norm(b - np.array(player), axis=1) > pc.player_keepout_m
     if not ok.any():
@@ -123,18 +124,62 @@ def plan(path: np.ndarray, pose: Tuple[float, float, float], speed: float, cfg: 
     return best
 
 
-def look_for(last: np.ndarray, lost_s: float, pose: Tuple[float, float, float],
-             cfg: Config) -> Tuple[float, float]:
+class Search:
     """
-    Lost sight of it. Turn to where the ball should be and close to 1.5 m;
-    if that doesn't find it within 2.5 s, look all the way round once.
+    Lost sight of the ball: go where it should be by now and look all the way
+    round. Not there? Look again from further along the way it was rolling,
+    then in a widening spiral, until something else (the tracker, or a person)
+    ends it. Moving on also uncovers a ball that lies against the robot: the
+    camera sees no floor nearer than 0.9 m.
     """
-    if lost_s > 2.5:
-        return 0.0, 1.2 if lost_s < 8.5 else 0.0
-    d = last[:2] - np.array(pose[:2])
-    err = float(wrap(math.atan2(d[1], d[0]) - pose[2]))
-    w = float(np.clip(4 * err, -cfg.robot.w_max, cfg.robot.w_max))
-    return (1.0 if abs(err) < 0.3 and np.linalg.norm(d) > 1.5 else 0.0), w
+    LOOK = 1.2                       # turning speed while looking (rad/s)
+    STEP = 4.0                       # how much further to go for the next look (m)
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.path: Optional[np.ndarray] = None
+
+    def remember(self, path: np.ndarray, t: float) -> None:
+        """path: predicted ball states from time t on. Call it while the ball is tracked."""
+        self.path, self.t = path, t
+        self.looks = 0               # full turns completed
+        self.last = None             # heading at the previous call, while turning
+        self.moved = True            # since the last full turn
+
+    def start(self, pose: Tuple[float, float, float], t: float) -> None:
+        """A ball is out there but was never seen: begin with a look round from here."""
+        self.remember(np.array([[pose[0], pose[1], 0, 0, 0, 0]], float), t)
+
+    def _goal(self, t: float) -> np.ndarray:
+        pc = self.cfg.planner
+        goal = self.path[min(int((t - self.t) / pc.dt), len(self.path) - 1), :2]
+        if self.looks:
+            run = self.path[-1, :2] - self.path[0, :2]
+            a = math.atan2(run[1], run[0]) + (self.looks - 1) * math.pi / 2
+            goal = goal + self.looks * self.STEP * np.array([math.cos(a), math.sin(a)])
+        return np.clip(goal, (pc.x_range[0], pc.y_range[0]), (pc.x_range[1], pc.y_range[1]))
+
+    def drive(self, t: float, pose: Tuple[float, float, float]) -> Tuple[float, float]:
+        """Wheel command (v m/s, w rad/s)."""
+        if self.path is None:
+            return 0.0, 0.0
+        rc = self.cfg.robot
+        d = self._goal(t) - np.array(pose[:2])
+        if self.last is None:
+            if np.linalg.norm(d) > 1.5:
+                self.moved = True
+                err = float(wrap(math.atan2(d[1], d[0]) - pose[2]))
+                w = float(np.clip(4 * err, -rc.w_max, rc.w_max))
+                return (rc.v_max / 2 if abs(err) < 0.3 else 0.0), w
+            if not self.moved:       # a wall is in the way: we just looked from here
+                self.looks += 1
+                return 0.0, 0.0
+            self.last, self.turned = pose[2], 0.0
+        self.turned += float(wrap(pose[2] - self.last))
+        self.last = pose[2]
+        if self.turned > 2 * math.pi:
+            self.looks, self.last, self.moved = self.looks + 1, None, False
+        return 0.0, self.LOOK
 
 
 def drive(plan_: Optional[Plan], pose: Tuple[float, float, float], ball: np.ndarray,

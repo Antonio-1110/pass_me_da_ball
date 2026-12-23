@@ -16,10 +16,14 @@ landmarks.yaml:
     points:                       # world metres -> pixel, 6 or more, not all on the floor
       - {world: [1.2,  0.9, 3.95], pixel: [812, 140]}   # board top corner
 
-Each output line is JSON: the ball, and the plan for the robot. This only
-prints and sends; nothing here drives a motor. The command line assumes the
-robot stays parked, because there is no odometry to read yet;
-RebounderPipeline.step() takes the robot's pose for every frame.
+    # 3. the same for a recording made while driving, with the wheel and gyro log
+    python -m rebounder.app track front.yaml --robot 3.2 3.0 -118 --video run.mp4 --odometry run.csv
+
+run.csv has one line per reading, no header: seconds since the first frame,
+metres travelled (mean of both wheels), gyro heading in degrees (+ is left).
+
+Each output line is JSON: the ball, the plan, and the wheel command. This only
+prints and sends; nothing here drives a motor.
 """
 
 from __future__ import annotations
@@ -35,11 +39,10 @@ import numpy as np
 import yaml
 
 from .config import load_config
-from .detector import BallDetector
-from .dynamics import BallDynamics
+from .detector import make_detector
+from .fetch import Fetcher
 from .geometry import Camera
-from .intercept import plan
-from .tracker import BallTracker
+from .odometry import Odometry
 
 
 def save_camera(cam: Camera, path: str) -> None:
@@ -112,32 +115,29 @@ class RebounderPipeline:
 
     def __init__(self, mount: Camera, cfg):
         self.mount, self.cfg = mount, cfg
-        self.det = BallDetector(cfg.detector)
-        self.tracker = BallTracker(cfg)
-        self.dyn = BallDynamics(cfg)
+        self.det = make_detector(cfg.detector)
+        self.fetch = Fetcher(cfg)
         self._last_pose = None
 
     def step(self, t: float, frame: np.ndarray, pose, speed: float = 0.0) -> dict:
         """pose: where the robot was (x, y, heading) when the frame was CAPTURED."""
-        tr, cam = self.tracker, self.mount.at(pose)
+        fetch, tr, cam = self.fetch, self.fetch.tracker, self.mount.at(pose)
         parked = self._last_pose is not None and np.allclose(pose, self._last_pose, atol=1e-3)
         self._last_pose = tuple(pose)
         dets = self.det.detect(frame, cam, tr.expect(t, cam), parked)
-        tr.update(t, cam, dets)
-        out = {"t": round(t, 3), "detections": len(dets), "ball": None, "plan": None}
-        if not tr.ready:
-            return out
-        out["ball"] = [round(float(q), 3) for q in tr.x]
-        if tr.loose:
-            pc = self.cfg.planner
-            path = self.dyn.path(tr.x, tr.bounced, pc.horizon_s, pc.dt)
-            p = plan(path, pose, speed, self.cfg)
-            if p is not None:
-                out["plan"] = {"mode": p.mode, "in_s": round(p.t, 2),
-                               "meet": [round(float(q), 2) for q in p.ball],
-                               "robot": [*(round(float(q), 2) for q in p.goal),
-                                         round(p.heading, 3)],
-                               "speed": round(p.speed, 2)}
+        fetch.see(t, cam, dets)
+        fetch.think(t, pose, speed)
+        v, w = fetch.command(t, pose)
+        out = {"t": round(t, 3), "detections": len(dets), "ball": None, "plan": None,
+               "command": [round(float(v), 3), round(float(w), 3)]}
+        if tr.ready:
+            out["ball"] = [round(float(q), 3) for q in tr.x]
+        p = fetch.plan
+        if p is not None:
+            out["plan"] = {"mode": p.mode, "in_s": round(p.t, 2),
+                           "meet": [round(float(q), 2) for q in p.ball],
+                           "robot": [*(round(float(q), 2) for q in p.goal), round(p.heading, 3)],
+                           "speed": round(p.speed, 2)}
         return out
 
 
@@ -170,7 +170,8 @@ def main(argv=None):
     src.add_argument("--passer-config", help="live, using this file's camera section")
     r.add_argument("--config", help="YAML with values that differ from rebounder/config.py")
     r.add_argument("--robot", type=float, nargs=3, required=True,
-                   metavar=("X", "Y", "DEG"), help="where the robot is parked")
+                   metavar=("X", "Y", "DEG"), help="where the robot is at the start")
+    r.add_argument("--odometry", help="CSV recorded with the video, see above")
     r.add_argument("--udp", help="host:port to send each line to")
     r.add_argument("--show", help="write an annotated video here")
     a = ap.parse_args(argv)
@@ -179,7 +180,10 @@ def main(argv=None):
         return
 
     cfg, cam = load_config(a.config), load_camera(a.camera)
-    pose = (a.robot[0], a.robot[1], math.radians(a.robot[2]))
+    if a.odometry and not a.video:
+        raise SystemExit("--odometry goes with --video")
+    odo = Odometry((a.robot[0], a.robot[1], math.radians(a.robot[2])))
+    readings = np.loadtxt(a.odometry, delimiter=",", ndmin=2).tolist() if a.odometry else []
     pipe = RebounderPipeline(cam, cfg)
     sock = addr = writer = None
     if a.udp:
@@ -189,7 +193,11 @@ def main(argv=None):
         if (frame.shape[1], frame.shape[0]) != tuple(cam.size):
             raise SystemExit(f"frames are {frame.shape[1]}x{frame.shape[0]} but the camera was "
                              f"calibrated at {cam.size[0]}x{cam.size[1]}")
-        out = pipe.step(t, frame, pose)
+        while readings and odo.time <= t:     # up to the first reading after the frame
+            rt, dist, deg = readings.pop(0)
+            odo.update(rt, dist, math.radians(deg))
+        pose = odo.at(t)
+        out = pipe.step(t, frame, pose, odo.speed)
         line = json.dumps(out)
         print(line, flush=True)
         if sock:

@@ -12,6 +12,7 @@ looking from the baseline into the court, z up.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 from passer.config import BallConfig, _merge
@@ -31,7 +32,7 @@ class DynamicsConfig:
     # backspin less. After that it spins at rolling speed and keeps it all.
     first_bounce_keep: float = 0.65
     settle_mps: float = 0.35         # rebounds slower than this become rolling
-    roll_decel_mps2: float = 0.20    # ASSUMED: time a rolling ball on your court
+    roll_decel_mps2: float = 0.20    # besides air drag. ASSUMED: time a rolling ball on your court
 
 
 @dataclass
@@ -77,13 +78,20 @@ class RobotConfig:
 class PlannerConfig:
     horizon_s: float = 8.0
     dt: float = 0.04
-    x_range: tuple = (-1.5, 14.0)    # where the robot may drive; FIBA courts have 2 m of run-off
-    y_range: tuple = (-9.0, 9.0)
+    # How far it may go after a ball: about 35 m from the hoop, so in practice
+    # until it has the ball. Set this to your walls, or to where a road or steps begin.
+    x_range: tuple = (-35.0, 35.0)
+    y_range: tuple = (-35.0, 35.0)
     player_keepout_m: float = 1.5    # never collect a ball this close to the player
+    unseen_s: float = 4.0            # after a shot is released: still no ball in sight, go looking
 
 
 @dataclass
 class DetectorConfig:
+    # Trained network, OpenCV runs it. Empty: colour only.
+    model: str = str(Path(__file__).with_name("ball_nano.onnx"))
+    min_score: float = 0.3
+    # -- colour detector --
     # OpenCV HSV, hue 0-179. ASSUMED: tune on your ball and your lights.
     hsv_low: tuple = (1, 80, 60)
     hsv_high: tuple = (11, 255, 255)

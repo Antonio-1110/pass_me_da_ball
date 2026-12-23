@@ -1,15 +1,17 @@
 import json
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
-from rebounder.app import RebounderPipeline, calibrate, load_camera, main
+from rebounder.app import RebounderPipeline, calibrate, load_camera, main, save_camera
 from rebounder.config import RIM, Config
 from rebounder.dynamics import BallDynamics
 from rebounder.geometry import Camera
-from rebounder.intercept import plan
-from rebounder.detector import BallDetector
+from rebounder.intercept import Search, plan
+from rebounder.odometry import Odometry
+from rebounder.detector import BallDetector, BallNet
 from rebounder.sim import RealBall, run_shot
 from rebounder.tracker import BallTracker, Detection
 
@@ -128,14 +130,43 @@ def test_plan_faces_a_ball_coming_past():
 def test_plan_respects_court_and_player():
     cfg = Config()
     assert plan(_rolling(5, 0, 0, 0), (2, 0, 0), 0.0, cfg, player=(5.5, 0.5)) is None
-    assert plan(_rolling(20, 0, 0, 0), (2, 0, 0), 0.0, cfg) is None
     assert plan(_rolling(6, 0, 2.6, 0), (2, 0, 0), 0.0, cfg).mode == "pursue"
+    cfg.planner.x_range = (-2, 14)   # it looks like the ball is beyond the wall: go up to it
+    assert plan(_rolling(20, 0, 0, 0), (2, 0, 0), 0.0, cfg).ball == (14, 0)
 
 
 def test_closed_loop_collects_what_it_should():
-    """With a barrier around the court most balls end up in the pocket."""
-    results = [run_shot(s, barrier=True) for s in range(8)]
-    assert sum(r.outcome == "collected" for r in results) >= 6
+    """On open ground, most balls end up in the pocket."""
+    results = [run_shot(s) for s in range(8)]
+    assert sum(r.outcome == "collected" for r in results) >= 7
+
+
+def test_search_goes_where_the_ball_was_heading_and_looks_round():
+    cfg = Config()
+    s, pose, looked, trail = Search(cfg), np.zeros(3), 0.0, []
+    s.remember(_rolling(3, 0, 1.0, 0), 0.0)
+    for i in range(3000):            # 60 s
+        v, w = s.drive(i * 0.02, tuple(pose))
+        pose += [v * np.cos(pose[2]) * 0.02, v * np.sin(pose[2]) * 0.02, w * 0.02]
+        looked += abs(w) * 0.02
+        trail.append(pose[:2].copy())
+    x, y = np.array(trail).T
+    assert x[np.abs(y) < 0.5].max() > 7              # it rolled off along +x
+    assert y.max() > 2 and looked > 6 * np.pi        # then to the sides
+
+
+def test_odometry_pose_at_capture_time():
+    odo = Odometry((1.0, 2.0, 0.0))
+    for i in range(101):             # quarter circle to the left, radius 1 m, in 1 s
+        a = i / 100 * np.pi / 2
+        odo.update(5 + i / 100, 10 + a, 0.3 + a)
+    assert odo.pose == pytest.approx((2.0, 3.0, np.pi / 2), abs=1e-3)
+    assert odo.at(5.5) == pytest.approx((1 + np.sin(np.pi / 4), 3 - np.cos(np.pi / 4), np.pi / 4), abs=1e-3)
+    assert odo.speed == pytest.approx(np.pi / 2, rel=1e-3)
+    odo.reset((0, 0, 0))             # e.g. docked: the wheel counters carry on
+    odo.update(6.1, 12, 2)
+    odo.update(6.2, 13, 2)
+    assert odo.pose == pytest.approx((1, 0, 0))
 
 
 def _render(cam, p, bg):
@@ -166,10 +197,43 @@ def test_detector_while_driving_needs_no_motion():
     assert found[0].r == pytest.approx(r, rel=0.15)
 
 
+def test_network_finds_the_ball_and_nothing_else():
+    """A Blender picture from the robot's camera; the network was trained on photos only."""
+    img, net = cv2.imread(str(Path(__file__).parent / "data/robot_view.jpg")), BallNet(Config().detector)
+    cam = MOUNT.at((2.99957, 2.38742, -2.27497))     # where the picture was rendered from
+    u, v, r = cam.project(np.array([1.46560, 0.04835, R]), R)[0]
+    for expect in (None, (u + 30, v - 20, r), (u, v, 4 * r)):    # whole frame, window, shrunk window
+        found = net.detect(img, cam, expect)
+        assert len(found) == 1
+        assert (found[0].u, found[0].v) == pytest.approx((u, v), abs=6)
+        assert found[0].r == pytest.approx(r, rel=0.15)
+
+
+def test_replay_of_a_drive_uses_the_odometry_log(tmp_path, capsys):
+    """The ball lies still while the robot drives at it: the output must say so."""
+    save_camera(MOUNT, str(tmp_path / "front.yaml"))
+    (tmp_path / "c.yaml").write_text("detector: {model: ''}")
+    video = cv2.VideoWriter(str(tmp_path / "run.avi"), cv2.VideoWriter_fourcc(*"MJPG"), 30, CAM.size)
+    ball, bg, log = np.array([6.0, 0.3, R]), _background(), []
+    for i in range(40):
+        d = 0.8 * i / 30
+        video.write(_render(MOUNT.at((2 + d, 0, 0)), ball, np.roll(bg, 3 * i, axis=1)))
+        log.append(f"{i / 30:.4f},{7 + d:.4f},45")
+    video.release()
+    (tmp_path / "run.csv").write_text("\n".join(log))
+    main(["track", str(tmp_path / "front.yaml"), "--robot", "2", "0", "0", "--config", str(tmp_path / "c.yaml"),
+          "--video", str(tmp_path / "run.avi"), "--odometry", str(tmp_path / "run.csv")])
+    last = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert last["ball"][:2] == pytest.approx((6.0, 0.3), abs=0.3)
+    assert np.hypot(*last["ball"][3:5]) < 0.3
+    assert last["command"][0] > 0.5
+
+
 @pytest.mark.parametrize("speed", [0.0, 0.8])
 def test_video_to_plan(speed):
     """Rendered frames through the real detector, tracker and planner, parked and driving."""
     cfg, bg = Config(), _background()
+    cfg.detector.model = ""          # colour only; flat discs are not what the network knows
     ball = RealBall(cfg, [1.9, 0.2, 3.1], [1.0, 0.4, 0.5], [0, 0, 0], np.random.default_rng(1))
     pipe = RebounderPipeline(MOUNT, cfg)
     errors, plans = [], []

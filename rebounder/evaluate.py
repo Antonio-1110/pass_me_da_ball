@@ -2,7 +2,7 @@
 Compare "wait until the ball is slow" with "predict" on the same simulated shots.
 
     python -m rebounder.evaluate                    # 100 shots each
-    python -m rebounder.evaluate --shots 40 --barrier
+    python -m rebounder.evaluate --shots 40 --walls
 """
 
 import argparse
@@ -34,7 +34,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--shots", type=int, default=100)
     ap.add_argument("--first-seed", type=int, default=0)
-    ap.add_argument("--barrier", action="store_true", help="wall or fence around the area")
+    ap.add_argument("--walls", action="store_true", help="in a hall instead of on open ground")
     ap.add_argument("--config", help="YAML with values that differ from config.py")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
@@ -42,7 +42,7 @@ def main(argv=None):
     seeds = range(a.first_seed, a.first_seed + a.shots)
     with Pool() as pool:
         for predictive in (False, True):
-            f = partial(run_shot, predictive=predictive, barrier=a.barrier, cfg=cfg)
+            f = partial(run_shot, predictive=predictive, walls=a.walls, cfg=cfg)
             s = summarise(pool.map(f, seeds, chunksize=4))
             if cols is None:
                 cols = list(s)

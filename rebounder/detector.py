@@ -1,18 +1,21 @@
 """
 detector.py
 
-Find the ball in frames from the robot's camera: orange, round, and, while
-the robot is parked, moving.
+Find the ball in frames from the robot's camera. Two detectors:
+
+BallNet, the default: a small network trained on photos of real basketballs.
+It is slow, so it searches the whole frame at half size until there is a
+track, and after that only a full-size window around where the ball should be.
+
+BallDetector, by colour: orange, round, and, while the robot is parked,
+moving. Fast, but in photos of real games it misses about half the balls
+(leather is often brown or striped) and finds many things that are not one.
 
 Parked, the background stands still, so a moving orange blob is almost
 certainly the ball. That is when a new shot is picked up. Once the robot
 drives, everything in the picture moves and that test is useless; then the
 shape has to be rounder and the tracker's gate (it knows where the ball should
 be) throws out the rest.
-
-Why not YOLO on the whole frame: with a 102 deg lens the ball is ~20 px wide
-at 7 m in a 1536 px frame, and ~4 px once squeezed to the 320 px input the
-player detector uses.
 """
 
 from __future__ import annotations
@@ -89,3 +92,64 @@ class BallDetector:
                 u, v = cam.undistort(u, v)
             out.append(Detection(float(u), float(v), float(r)))
         return out
+
+
+class BallNet:
+    """YOLOX-Nano (Apache-2.0), retrained for one class. See docs/rebounder.md."""
+
+    WINDOW = 416                     # px, multiple of 32
+
+    def __init__(self, cfg: DetectorConfig):
+        self.cfg = cfg
+        self.net = cv2.dnn.readNetFromONNX(cfg.model)
+
+    def detect(self, bgr: np.ndarray, cam: Optional[Camera] = None,
+               expect: Optional[Tuple[float, float, float]] = None,
+               parked: bool = True) -> List[Detection]:
+        """Same call as BallDetector.detect; `parked` makes no difference here."""
+        h, w = bgr.shape[:2]
+        if expect is None:
+            scale, x0, y0 = 0.5, 0, 0
+            img = cv2.resize(bgr, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        else:
+            u, v, r = expect
+            # A ball filling the window is shrunk to a size the network knows.
+            scale = min(1.0, 80.0 / max(r, 1.0))
+            side = int(self.WINDOW / scale)
+            x0 = int(np.clip(u - side / 2, 0, max(w - side, 0)))
+            y0 = int(np.clip(v - side / 2, 0, max(h - side, 0)))
+            img = bgr[y0:y0 + side, x0:x0 + side]
+            if scale < 1:
+                img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        ih, iw = img.shape[:2]
+        H, W = (-(-q // 32) * 32 for q in (ih, iw))
+        img = cv2.copyMakeBorder(img, 0, H - ih, 0, W - iw, cv2.BORDER_CONSTANT, value=(114,) * 3)
+        self.net.setInput(cv2.dnn.blobFromImage(img))
+        raw = self.net.forward()[0]
+
+        grid, stride = [], []
+        for s in (8, 16, 32):
+            y, x = np.mgrid[:H // s, :W // s]
+            grid.append(np.column_stack([x.ravel(), y.ravel()]))
+            stride.append(np.full(x.size, s))
+        score = raw[:, 4] * raw[:, 5]
+        k = score > self.cfg.min_score
+        if not k.any():
+            return []
+        s = np.concatenate(stride)[k, None]
+        centre = (raw[k, :2] + np.concatenate(grid)[k]) * s
+        size = np.exp(raw[k, 2:4]) * s
+        boxes = np.hstack([centre - size / 2, size])
+        out = []
+        for i in np.ravel(cv2.dnn.NMSBoxes(boxes.tolist(), score[k].tolist(), self.cfg.min_score, 0.45)):
+            u, v = centre[i] / scale + (x0, y0)
+            # Blur and a wide lens stretch the ball one way only: the short side is its size.
+            r = float(size[i].min()) / 2 / scale
+            if cam is not None:
+                u, v = cam.undistort(u, v)
+            out.append(Detection(float(u), float(v), r))
+        return out
+
+
+def make_detector(cfg: DetectorConfig):
+    return BallNet(cfg) if cfg.model else BallDetector(cfg)

@@ -22,12 +22,13 @@ import numpy as np
 from passer.physics import G, solve_speed
 
 from .config import RIM, Config
-from .dynamics import BallDynamics
+from .fetch import Fetcher
 from .geometry import Camera
-from .intercept import drive, look_for, plan
-from .tracker import BallTracker, Detection
+from .odometry import Odometry
+from .tracker import Detection
 
 BOARD_X = 1.2
+WALLS = (-2.0, 30.0), (-9.5, 9.5)
 RING_R, ROD_R = 0.234, 0.009
 
 
@@ -66,7 +67,7 @@ class RealBall:
         dt = self.DT
         if self.rolling:
             s = np.linalg.norm(self.v)
-            self.v *= max(s - self.roll * dt, 0.0) / max(s, 1e-9)
+            self.v *= max(s - (self.roll + self.k * s * s) * dt, 0.0) / max(s, 1e-9)
             self.p = self.p + self.v * dt
             return
         a = -self.k * np.linalg.norm(self.v) * self.v + self.lift * np.cross(self.w, self.v)
@@ -130,6 +131,7 @@ class SimCamera:
         self.pos_err = rng.normal(0, 0.02, 3)
         self.size_bias = rng.normal(1.0, 0.04)
         self.blind_until = 0.0
+        self.min_r = cfg.detector.min_radius_px       # smaller than this is not reported
 
     def look(self, t: float, ball: RealBall, pose, vel, odo, tracker) -> Tuple[Camera, List[Detection]]:
         rng = self.rng
@@ -144,7 +146,7 @@ class SimCamera:
         if t > self.blind_until and rng.random() < 0.92 and true.sees(ball.p):
             u, v, r = true.project(ball.p, ball.r)[0]
             blur = 1 + 0.02 * np.linalg.norm(ball.v) + 0.3 * abs(vel[1])
-            if r > 3:
+            if r > self.min_r:
                 out.append(Detection(u + rng.normal(0, 1.2 * blur), v + rng.normal(0, 1.2 * blur),
                                      max(2.0, r * self.size_bias + rng.normal(0, 0.8 * blur))))
         if rng.random() < 0.03:                       # something else that looks like a ball
@@ -154,7 +156,7 @@ class SimCamera:
 
 @dataclass
 class Result:
-    outcome: str = "missed"          # collected | player | left | missed
+    outcome: str = "missed"          # collected | player (has it, or it is next to them) | left | missed
     made: bool = False
     t_loose: float = 0.0             # when the ball came off the hoop (truth)
     t_done: float = float("nan")
@@ -165,33 +167,41 @@ class Result:
 
 
 def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, latency: float = 0.06,
-             t_max: float = 20.0, barrier: bool = False,
+             t_max: float = 90.0, walls: bool = False,
              keep_log: bool = False, camera=None) -> Result:
     """
     One shot from release until the robot has the ball. predictive=False is
     the Dec 10 design: stay parked until the ball has slowed below 1 m/s.
-    barrier=True puts a wall or fence around the drivable area.
+    walls=True plays in a hall with walls 2 m outside a FIBA court, and the
+    robot told where they are. Otherwise the floor goes on for ever.
     camera: something with FPS, next and look() to use instead of SimCamera,
     e.g. one that renders and searches real images.
     """
     cfg = cfg or Config()
+    if walls:
+        cfg = replace(cfg, planner=replace(cfg.planner, x_range=WALLS[0], y_range=WALLS[1]))
     rc = cfg.robot
     ball, player = random_shot(cfg, np.random.default_rng([seed, 1]))
     rng = np.random.default_rng([seed, 2])
     cam, home = camera or SimCamera(cfg, rng), rc.home
 
-    tr, dyn = BallTracker(cfg), BallDynamics(cfg)
+    fetch = Fetcher(cfg, predictive)
+    fetch.released(0.0)
+    tr = fetch.tracker
     pose = np.array([*home, math.atan2(RIM[1] - home[1], RIM[0] + 0.5 - home[0])])
-    odo = np.array([*rng.normal(0, 0.02, 2), math.radians(rng.normal(0, 0.7))])
+    # Where it THINKS it is: parked slightly wrong, wheels a bit bigger or smaller
+    # than believed, a gyro that is not quite to scale and creeps.
+    odom = Odometry(pose + np.array([*rng.normal(0, 0.02, 2), math.radians(rng.normal(0, 0.7))]))
+    wheel, scale = rng.normal(1.0, 0.01), rng.normal(1.0, 0.005)
+    creep = math.radians(rng.normal(0, 0.1))
+    travelled = turned = 0.0
     vel = np.zeros(2)
-    cmd, plan_ = (0.0, 0.0), None
+    cmd = (0.0, 0.0)
     inbox: deque = deque()
     res = Result()
     forecasts: list = []
     next_ctl = next_plan = 0.0
     t, dt, bump_at = 0.0, RealBall.DT, -1.0
-    state = lost = None              # lost: where the ball was heading when last tracked
-    seen = 0.0
 
     while t < t_max:
         v0 = ball.v.copy()
@@ -201,27 +211,21 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
         if not res.t_loose and np.linalg.norm(ball.v - v0) > 0.3:
             res.t_loose = t
 
+        if t >= cam.next or t >= next_ctl:
+            odom.update(t, travelled * wheel, turned * scale + creep * t)
+            odo = np.array(odom.pose) - pose
         if t >= cam.next:
             cam.next += 1 / cam.FPS
             inbox.append((t, *cam.look(t, ball, pose, vel, odo, tr)))
         while inbox and t >= inbox[0][0] + latency:
-            tr.update(*inbox.popleft())
+            fetch.see(*inbox.popleft())
 
         if t >= next_plan:
             next_plan += 0.1
-            plan_, state = None, None
-            if tr.ready and not tr.loose:      # a shot on its way: remember where it is going
-                lost, seen = dyn.path(tr.x, tr.bounced, 2.0, cfg.planner.dt)[-1], t
-            if tr.ready and tr.loose:
-                S, hit = dyn.step(tr.x[None], min(max(t - tr.t, 1e-4), 0.05), tr.bounced)
-                state, bounced = S[0], tr.bounced or bool(hit[0])
-                path = dyn.path(state, bounced, cfg.planner.horizon_s, cfg.planner.dt)
+            fetch.think(t, odom.pose, vel[0], tuple(player))
+            if fetch.path is not None:
                 for hz in (0.5, 1.0):
-                    forecasts.append((t + hz, hz, path[int(round(hz / cfg.planner.dt)), :2]))
-                lost, seen = path[int(1.5 / cfg.planner.dt)], t
-                low = state[2] < 0.3 and np.linalg.norm(state[3:]) < 1.0
-                if predictive or low:
-                    plan_ = plan(path, tuple(pose + odo), vel[0], cfg, tuple(player))
+                    forecasts.append((t + hz, hz, fetch.path[int(round(hz / cfg.planner.dt)), :2]))
         while forecasts and t >= forecasts[0][0]:
             f = forecasts.pop(0)
             if bump_at < 0:
@@ -230,19 +234,17 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
 
         if t >= next_ctl:
             next_ctl += 0.02
-            if state is not None:
-                state = dyn.step(state[None], 0.02, True)[0][0]
-                cmd = drive(plan_, tuple(pose + odo), state, cfg)
-            elif lost is not None and not tr.ready:
-                cmd = look_for(lost, t - seen, tuple(pose + odo), cfg)
+            cmd = fetch.command(t, odom.pose)
             if keep_log:
                 res.log.append((t, *ball.p, *pose, *(tr.x[:3] if tr.x is not None else [np.nan] * 3),
-                                *(plan_.ball if plan_ else (np.nan, np.nan))))
+                                *(fetch.plan.ball if fetch.plan else (np.nan, np.nan))))
 
         # robot: first-order limits on acceleration, no wheel slip
         lim = np.array([rc.a_max, rc.alpha_max]) * dt
         vel += np.clip(np.array(cmd) - vel, -lim, lim)
         pose += np.array([vel[0] * math.cos(pose[2]), vel[0] * math.sin(pose[2]), vel[1]]) * dt
+        travelled += vel[0] * dt
+        turned += vel[1] * dt
         res.dist += abs(vel[0]) * dt
 
         # ball meets robot
@@ -264,15 +266,18 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
                     res.bumps += 1
                 bump_at = t
 
-        if ball.p[2] < 0.3 and np.linalg.norm(ball.p[:2] - player) < 0.4:
+        # At the player's feet, or at rest where the robot must leave it to them.
+        gap = np.linalg.norm(ball.p[:2] - player)
+        if ball.p[2] < 0.3 and (gap < 0.4 or gap < cfg.planner.player_keepout_m
+                                and np.linalg.norm(ball.v) < 0.05):
             res.outcome, res.t_done = "player", t
             break
         pc = cfg.planner
-        if barrier:
-            for i, (lo, hi) in enumerate((pc.x_range, pc.y_range)):
-                if (ball.p[i] < lo and ball.v[i] < 0) or (ball.p[i] > hi and ball.v[i] > 0):
+        if walls:
+            for i, (lo, hi) in enumerate(WALLS):
+                if (ball.p[i] < lo + ball.r and ball.v[i] < 0) or (ball.p[i] > hi - ball.r and ball.v[i] > 0):
                     ball.v[i] *= -0.5
-        elif not (pc.x_range[0] - 0.3 < ball.p[0] < pc.x_range[1] and
+        elif not (pc.x_range[0] < ball.p[0] < pc.x_range[1] and
                 pc.y_range[0] < ball.p[1] < pc.y_range[1]):
             res.outcome, res.t_done = "left", t
             break

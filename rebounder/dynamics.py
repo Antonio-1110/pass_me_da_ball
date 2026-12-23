@@ -66,7 +66,7 @@ class BallDynamics:
             vr = v[roll].copy()
             vr[:, 2] = 0.0
             speed = np.linalg.norm(vr, axis=1)
-            new = np.maximum(speed - self.c.roll_decel_mps2 * dt, 0.0)
+            new = np.maximum(speed - (self.c.roll_decel_mps2 + self.k * speed ** 2) * dt, 0.0)
             v2 = vr * (new / np.maximum(speed, 1e-9))[:, None]
             out[roll] = np.hstack([p[roll] + 0.5 * (vr + v2) * dt, v2])
 
