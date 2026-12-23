@@ -94,14 +94,44 @@ class BallDetector:
         return out
 
 
+class _Yolox:
+    """YOLOX-Nano (Apache-2.0) in OpenCV."""
+
+    def __init__(self, path: str, classes, min_score: float):
+        self.net = cv2.dnn.readNetFromONNX(path)
+        self.columns, self.min_score = [5 + c for c in classes], min_score
+
+    def __call__(self, img: np.ndarray) -> np.ndarray:
+        """(N, 4) centre x, y, width, height in pixels of img."""
+        ih, iw = img.shape[:2]
+        H, W = (-(-q // 32) * 32 for q in (ih, iw))
+        img = cv2.copyMakeBorder(img, 0, H - ih, 0, W - iw, cv2.BORDER_CONSTANT, value=(114,) * 3)
+        self.net.setInput(cv2.dnn.blobFromImage(img))
+        raw = self.net.forward()[0]
+        grid, stride = [], []
+        for s in (8, 16, 32):
+            y, x = np.mgrid[:H // s, :W // s]
+            grid.append(np.column_stack([x.ravel(), y.ravel()]))
+            stride.append(np.full(x.size, s))
+        score = raw[:, 4] * raw[:, self.columns].max(1)
+        k = score > self.min_score
+        if not k.any():
+            return np.zeros((0, 4))
+        s = np.concatenate(stride)[k, None]
+        centre = (raw[k, :2] + np.concatenate(grid)[k]) * s
+        size = np.exp(raw[k, 2:4]) * s
+        keep = cv2.dnn.NMSBoxes(np.hstack([centre - size / 2, size]).tolist(), score[k].tolist(),
+                                self.min_score, 0.45)
+        return np.hstack([centre, size])[np.ravel(keep)]
+
+
 class BallNet:
-    """YOLOX-Nano (Apache-2.0), retrained for one class. See docs/rebounder.md."""
+    """Retrained for one class, basketballs. See docs/rebounder.md."""
 
     WINDOW = 416                     # px, multiple of 32
 
     def __init__(self, cfg: DetectorConfig):
-        self.cfg = cfg
-        self.net = cv2.dnn.readNetFromONNX(cfg.model)
+        self.net = _Yolox(cfg.model, [0], cfg.min_score)
 
     def detect(self, bgr: np.ndarray, cam: Optional[Camera] = None,
                expect: Optional[Tuple[float, float, float]] = None,
@@ -121,34 +151,33 @@ class BallNet:
             img = bgr[y0:y0 + side, x0:x0 + side]
             if scale < 1:
                 img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        ih, iw = img.shape[:2]
-        H, W = (-(-q // 32) * 32 for q in (ih, iw))
-        img = cv2.copyMakeBorder(img, 0, H - ih, 0, W - iw, cv2.BORDER_CONSTANT, value=(114,) * 3)
-        self.net.setInput(cv2.dnn.blobFromImage(img))
-        raw = self.net.forward()[0]
-
-        grid, stride = [], []
-        for s in (8, 16, 32):
-            y, x = np.mgrid[:H // s, :W // s]
-            grid.append(np.column_stack([x.ravel(), y.ravel()]))
-            stride.append(np.full(x.size, s))
-        score = raw[:, 4] * raw[:, 5]
-        k = score > self.cfg.min_score
-        if not k.any():
-            return []
-        s = np.concatenate(stride)[k, None]
-        centre = (raw[k, :2] + np.concatenate(grid)[k]) * s
-        size = np.exp(raw[k, 2:4]) * s
-        boxes = np.hstack([centre - size / 2, size])
         out = []
-        for i in np.ravel(cv2.dnn.NMSBoxes(boxes.tolist(), score[k].tolist(), self.cfg.min_score, 0.45)):
-            u, v = centre[i] / scale + (x0, y0)
-            # Blur and a wide lens stretch the ball one way only: the short side is its size.
-            r = float(size[i].min()) / 2 / scale
+        for cu, cv_, bw, bh in self.net(img) / scale:
+            u, v = cu + x0, cv_ + y0
             if cam is not None:
                 u, v = cam.undistort(u, v)
-            out.append(Detection(float(u), float(v), r))
+            # Blur and a wide lens stretch the ball one way only: the short side is its size.
+            out.append(Detection(float(u), float(v), float(min(bw, bh)) / 2))
         return out
+
+
+class ObstacleNet:
+    """People, and things that get left on a court."""
+
+    # COCO: person, bicycle, dog, backpack, suitcase, chair
+    CLASSES = [0, 1, 16, 24, 28, 56]
+
+    def __init__(self, cfg: DetectorConfig):
+        self.net = _Yolox(cfg.obstacle_model, self.CLASSES, cfg.obstacle_score)
+
+    def detect(self, bgr: np.ndarray) -> List[Tuple[float, float, float, float]]:
+        """Left, top, right, bottom in raw pixels."""
+        small = cv2.resize(bgr, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+        b = 2 * self.net(small)
+        h, w = bgr.shape[:2]
+        lo, hi = b[:, :2] - b[:, 2:] / 2, b[:, :2] + b[:, 2:] / 2
+        return [tuple(map(float, q)) for q in
+                np.hstack([np.maximum(lo, 0), np.minimum(hi, (w, h))])]
 
 
 def make_detector(cfg: DetectorConfig):

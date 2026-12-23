@@ -3,6 +3,7 @@ Compare "wait until the ball is slow" with "predict" on the same simulated shots
 
     python -m rebounder.evaluate                    # 100 shots each
     python -m rebounder.evaluate --shots 40 --walls
+    python -m rebounder.evaluate --walls --clutter   # with and without obstacle avoidance
 """
 
 import argparse
@@ -24,6 +25,7 @@ def summarise(results) -> dict:
         "collected": n["collected"], "left": n["left"], "player": n["player"], "missed": n["missed"],
         "median_s": float(np.median(took)) if took else float("nan"),
         "p90_s": float(np.percentile(took, 90)) if took else float("nan"),
+        "hit": sum(r.hits > 0 for r in results), "person": sum(r.touches > 0 for r in results),
         "bumped": sum(r.bumps > 0 for r in results),
         "err_0.5s": float(np.median(err[0.5])) if err[0.5] else float("nan"),
         "err_1.0s": float(np.median(err[1.0])) if err[1.0] else float("nan"),
@@ -35,19 +37,24 @@ def main(argv=None):
     ap.add_argument("--shots", type=int, default=100)
     ap.add_argument("--first-seed", type=int, default=0)
     ap.add_argument("--walls", action="store_true", help="in a hall instead of on open ground")
+    ap.add_argument("--clutter", action="store_true", help="add benches, the hoop's stand and people, "
+                    "and compare with and without avoiding them")
     ap.add_argument("--config", help="YAML with values that differ from config.py")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
     cols = None
     seeds = range(a.first_seed, a.first_seed + a.shots)
     with Pool() as pool:
-        for predictive in (False, True):
-            f = partial(run_shot, predictive=predictive, walls=a.walls, cfg=cfg)
+        rows = {"wait": dict(predictive=False), "predict": {}}
+        if a.clutter:
+            rows = {"blind": dict(clutter=True, avoid=False), "avoid": dict(clutter=True)}
+        for name, kw in rows.items():
+            f = partial(run_shot, walls=a.walls, cfg=cfg, **kw)
             s = summarise(pool.map(f, seeds, chunksize=4))
             if cols is None:
                 cols = list(s)
                 print(f"{'strategy':10}" + "".join(f"{c:>10}" for c in cols))
-            print(f"{'predict' if predictive else 'wait':10}"
+            print(f"{name:10}"
                   + "".join(f"{s[c]:>10.2f}" if isinstance(s[c], float) else f"{s[c]:>10}"
                             for c in cols), flush=True)
 

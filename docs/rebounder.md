@@ -25,6 +25,9 @@ the app prints and sends the plan, nothing more.
 | `geometry.py` | The camera on its mast: place on the robot, projection, calibration |
 | `detector.py` | Ball in a frame: a trained network, or by colour and shape |
 | `ball_nano.onnx` | The network's weights (3.6 MB) |
+| `coco_nano.onnx` | The same network as published, for people and things in the way |
+| `nav.py` | Routes round obstacles, inside the boundary; braking for what is ahead |
+| `area.py`, `area.html` | The map page for drawing the boundary |
 | `odometry.py` | Robot pose at the moment a frame was captured |
 | `dynamics.py` | Ball motion: drag, floor bounce, rolling |
 | `tracker.py` | 3-D state from pixels. Relearns the velocity when the ball hits something |
@@ -51,12 +54,37 @@ a ball it cannot catch and takes it once it has slowed down. If it loses sight o
 drives to where the ball should be, turns all the way round, and then widens the search. If it
 never saw the ball at all, it starts looking 4 s after the shot.
 
-`planner.x_range` and `y_range` say how far it may go. The default is about 35 m from the
-hoop, which is no real limit: **set them to your walls, or to where a road or steps begin.**
-It does not avoid obstacles. The hoop's post, benches and people are not in the plan.
-
 It will not collect a ball within 1.5 m of the player if it is told where the
 player is (`player=`). `app.py` does not pass that yet.
+
+## Setting the boundary
+
+`python -m rebounder.area` prints an address. Open it on a phone on the same network, drag the
+corners to where the robot may go, put posts and benches where they stand, and press Save. That
+writes `area.yaml`; start the tracker with `--area area.yaml`. A robot that is running keeps its
+old boundary until it is restarted. **Without a boundary it may go 35 m from the hoop.**
+
+<img src="images/boundary-map.png" width="300" alt="The boundary page on a phone">
+
+- The robot's nose sticks out 0.15 m over the line, and up to 0.4 m during the last metre to a ball.
+  Its position also drifts. Keep the line half a metre or more away from steps and roads.
+- If the ball leaves the boundary, the robot stops at the line and watches it.
+- The boundary is in court coordinates, so it is only as right as the robot's starting position.
+
+## Obstacles
+
+Fixed things come from the map. People, dogs, chairs, bags and bicycles come from the camera, every fifth
+frame, and are placed by where they touch the floor. The robot plans the shortest way round all of
+them, leaves about 0.4 m extra round people, and brakes for anything straight ahead. A person out of view is
+remembered for 5 s.
+
+**This is not a safety system.** The camera sees no floor nearer than 0.9 m, nothing to the side
+or behind, and the network misses people. Benches and posts that are not on the map are not seen at
+all. The real robot also needs a bumper switch that cuts the motors, and an emergency stop.
+
+The published network was checked on 63 COCO basketball photos: it found 94% of people taller than 300 px,
+83% at 150-300 px and 77% at 75-150 px. Most of those photos were in its training data, so expect less.
+In the rendered shot below it found the shooter dummy and placed it 0.2 m from its true position, 3 m away.
 
 ## What the robot's camera sees
 
@@ -68,20 +96,34 @@ the floor in front of the robot drops out of view.
 
 ## Simulation results
 
-The same 100 shots from 4 to 7.2 m in every row, robot camera only, robot at 2 m/s and 1.5 m/s²:
+The same 200 shots from 4 to 7.2 m in every row, robot camera only, robot at 2 m/s and 1.5 m/s²:
 
 | Floor | Robot strategy | Fetched | Median time from rebound | 90% within |
 |---|---|---|---|---|
-| open ground, no edges | wait until the ball is under 1 m/s | 95 | 14.8 s | 23.1 s |
-| open ground, no edges | predict | 97 | 9.1 s | 15.0 s |
-| open ground, no edges | predict, robot at 3 m/s and 2 m/s² | 97 | 6.6 s | 11.3 s |
-| hall, walls 2 m outside the court | wait | 96 | 10.5 s | 18.3 s |
-| hall, walls 2 m outside the court | predict | 97 | 8.0 s | 12.8 s |
+| open ground, no edges | wait until the ball is under 1 m/s | 197 | 14.5 s | 23.8 s |
+| open ground, no edges | predict | 199 | 8.9 s | 14.0 s |
+| open ground, no edges | predict, robot at 3 m/s and 2 m/s² | 198 | 6.2 s | 10.2 s |
+| hall, walls 2 m outside the court | wait | 196 | 11.8 s | 18.2 s |
+| hall, walls 2 m outside the court | predict | 199 | 7.3 s | 12.0 s |
 
-In the predict rows the other 3 balls ended at the player's feet or next to them, where the robot leaves
-them alone. Differences of a few shots are noise.
+Nearly all the rest ended at the player's feet or next to them, where the robot leaves them alone.
+These shots were not used while developing. Differences of a few shots are noise.
 
-- An earlier version gave up on every ball that left a 15 x 18 m area, and fetched 42.
+The same hall and shots with the hoop's stand, two benches, the shooter and two people who walk about
+without looking:
+
+| | Fetched | Median time | Shots in which it drove into a person | ... into a bench or the stand |
+|---|---|---|---|---|
+| avoidance off | 199 | 7.2 s | 35 | 3 |
+| avoidance on | 196 | 7.7 s | 6 | 1 |
+
+- "Drove into" means contact while the robot was closing in at more than 0.3 m/s. People also walk into the robot;
+  that is not counted.
+- The 6 are not all explained. In the earlier cases that were looked at, the robot turned into a
+  part of the court it had not seen yet, with somebody standing there.
+- With avoidance off the simulated robot drives through benches as if they were air, so its times and
+  its 199 are flattered.
+- The 2 balls it did not get lay between a bench and the wall, where it does not fit.
 - The simulated ball is not the one the tracker assumes: it spins, and its bounce, drag,
   grip and rolling friction are random for each shot. The camera is off by about 0.3° and
   2 cm, shakes while driving, and misses 8% of frames.
@@ -90,7 +132,7 @@ them alone. Differences of a few shots are noise.
   Wheel slip is not simulated.
 - How far real rebounds roll has not been checked, and the time to fetch depends on it.
 
-Reproduce: `python -m rebounder.evaluate` (add `--walls`, `--config`).
+Reproduce: `python -m rebounder.evaluate` `--shots 200 --first-seed 2000` (add `--walls`, `--clutter`, `--config`).
 
 ## Finding the ball in real photos
 
@@ -151,6 +193,7 @@ no motion blur, noise or exposure changes.
 - Correcting the drift. `Odometry.reset()` is meant for the AprilTag at the dock; nothing calls it
 - Motor driver
 - Telling the planner where the player is (`plan(..., player=)`)
-- Obstacles: hoop post, walls, benches, people
+- A bumper switch and emergency stop, see Obstacles
+- Benches that are not on the map
 - Speed on the Pi 5, unmeasured. On a 4-core cloud machine one frame takes about 24 ms with the
   network and 16 ms by colour; the Pi will be several times slower

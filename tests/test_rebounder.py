@@ -1,17 +1,22 @@
 import json
+import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
+from rebounder import area
 from rebounder.app import RebounderPipeline, calibrate, load_camera, main, save_camera
-from rebounder.config import RIM, Config
+from rebounder.config import RIM, Config, load_config
 from rebounder.dynamics import BallDynamics
 from rebounder.geometry import Camera
 from rebounder.intercept import Search, plan
+from rebounder.nav import Area, Navigator, Scene
 from rebounder.odometry import Odometry
-from rebounder.detector import BallDetector, BallNet
+from rebounder.detector import BallDetector, BallNet, ObstacleNet
 from rebounder.sim import RealBall, run_shot
 from rebounder.tracker import BallTracker, Detection
 
@@ -131,8 +136,9 @@ def test_plan_respects_court_and_player():
     cfg = Config()
     assert plan(_rolling(5, 0, 0, 0), (2, 0, 0), 0.0, cfg, player=(5.5, 0.5)) is None
     assert plan(_rolling(6, 0, 2.6, 0), (2, 0, 0), 0.0, cfg).mode == "pursue"
-    cfg.planner.x_range = (-2, 14)   # it looks like the ball is beyond the wall: go up to it
-    assert plan(_rolling(20, 0, 0, 0), (2, 0, 0), 0.0, cfg).ball == (14, 0)
+    cfg.nav.boundary = ((-2, -9), (14, -9), (14, 9), (-2, 9))
+    # it looks like the ball is beyond the wall: go up to it
+    assert plan(_rolling(20, 0, 0, 0), (2, 0, 0), 0.0, cfg).ball == pytest.approx((14, 0))
 
 
 def test_closed_loop_collects_what_it_should():
@@ -143,7 +149,7 @@ def test_closed_loop_collects_what_it_should():
 
 def test_search_goes_where_the_ball_was_heading_and_looks_round():
     cfg = Config()
-    s, pose, looked, trail = Search(cfg), np.zeros(3), 0.0, []
+    s, pose, looked, trail = Search(cfg, Navigator(cfg)), np.zeros(3), 0.0, []
     s.remember(_rolling(3, 0, 1.0, 0), 0.0)
     for i in range(3000):            # 60 s
         v, w = s.drive(i * 0.02, tuple(pose))
@@ -153,6 +159,90 @@ def test_search_goes_where_the_ball_was_heading_and_looks_round():
     x, y = np.array(trail).T
     assert x[np.abs(y) < 0.5].max() > 7              # it rolled off along +x
     assert y.max() > 2 and looked > 6 * np.pi        # then to the sides
+
+
+L_SHAPE = [[0, 0], [10, 0], [10, 10], [6, 10], [6, 4], [0, 4]]
+
+
+def _along(scene, start, route):
+    P = [np.asarray(start, float), *route]
+    return min(scene.gaps(a, b).min() for a, b in zip(P, P[1:]))
+
+
+def test_route_goes_round_a_bench_and_the_inner_corner_of_the_boundary():
+    area_ = Area(L_SHAPE)
+    lines = np.vstack([area_.lines(0.3), [[3, 0.5, 3, 3.5, 0.6]]])
+    scene = Scene(area_, np.vstack([lines[:-1], [[3, 1.7, 3, 2.3, 0.6]]]))
+    route = scene.route((1, 2), (8, 9))
+    assert len(route) > 2 and _along(scene, (1, 2), route) >= -1e-9
+    assert sum(np.linalg.norm(np.diff(np.vstack([(1, 2), route]), axis=0), axis=1)) < 11.5
+    assert Scene(area_, lines).route((1, 2), (8, 9)) is None         # now it blocks the passage
+    assert scene.route((1, 2), (3, 2)) is None                       # inside the bench
+    assert scene.route((1, 2), (3, 8)) is None                       # outside the boundary
+
+
+def test_plan_comes_from_the_free_side_of_a_post():
+    cfg = Config()
+    cfg.nav.fixed = [[4.5, 0, 0.15]]
+    nav = Navigator(cfg)
+    p = plan(_rolling(4.8, 0, 0, 0), (1, 0, 0), 0.0, cfg)            # ball right behind the post
+    assert p is not None and p.goal[0] > 4.6
+    assert nav.scene(0).free(p.goal)[0]
+
+
+def test_people_are_placed_by_their_feet_and_kept_clear_of():
+    cfg = Config()
+    nav, cam = Navigator(cfg), MOUNT.at((0, 0, 0))
+    for i in range(6):               # walks to the left at 1 m/s, 4 m ahead
+        p = np.array([4.0, -1.0 + 0.2 * i])
+        (u, foot, half), (_, head, _) = cam.project(np.array([[*p, 0], [*p, 1.7]]), 0.25)
+        nav.see(0.2 * i, cam, [(u - half, head, u + half, foot)])
+    assert len(nav.people) == 1
+    assert nav.people[0].p == pytest.approx((4, 0), abs=0.15)
+    assert nav.people[0].v[1] > 0.4
+    assert nav.limit(1.0, (0, 0, 0), 2.0) == 2.0
+    assert nav.limit(1.0, (2.6, 0, 0), 2.0) < 0.7
+    nav.see(4.0, cam, [])            # looked again, nobody there
+    assert not nav.people
+
+
+def test_robot_stays_inside_an_odd_boundary():
+    cfg = Config()
+    cfg.nav.boundary, cfg.nav.fixed = [[-1, -5], [9, -5], [9, 0], [6, 1], [6, 6], [-1, 6]], []
+    edge = Area(cfg.nav.boundary)
+    for seed in (2, 5, 9):           # the ball leaves the area in all of these
+        log = np.array(run_shot(seed, cfg=cfg, keep_log=True, t_max=15).log)
+        assert edge.inside(log[:, 4:6]).all()
+
+
+def test_boundary_page_saves_what_the_tracker_reads(tmp_path):
+    path = tmp_path / "area.yaml"
+    path.write_text("robot: {v_max: 1.0}\n")
+    server = area.make_server(str(path), 0, "secret")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+
+    def call(where, data=None):
+        try:
+            with urllib.request.urlopen(url + where, data and json.dumps(data).encode()) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    try:
+        assert call("")[0] == 403 and call("area?key=wrong", {"boundary": L_SHAPE})[0] == 403
+        assert b"<svg" in call("?key=secret")[1]
+        assert call("area?key=secret", {"boundary": L_SHAPE, "fixed": [[1, 1, 0.2]]})[0] == 200
+        cfg = load_config(str(path))
+        assert cfg.nav.boundary == L_SHAPE and cfg.nav.fixed == [[1, 1, 0.2]]
+        assert cfg.robot.v_max == 1.0                                # the rest of the file is kept
+        for bad in ([[0, 0], [5, 5], [5, 0], [0, 5]], [[0, 0], [1, 1]], [[0, 0], [1, 0], [1, 1]],
+                    [[0, 0], [99, 0], [9, 9]], [[0, 0], ["x", 0], [9, 9]], 7):
+            assert call("area?key=secret", {"boundary": bad})[0] == 400
+        assert load_config(str(path)).nav.boundary == L_SHAPE
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_odometry_pose_at_capture_time():

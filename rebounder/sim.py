@@ -119,6 +119,56 @@ def random_shot(cfg: Config, rng: np.random.Generator) -> Tuple[RealBall, np.nda
 
 
 # ---------------------------------------------------------------------------
+STAND = [(-1.95, -0.3, -1.95, 0.3, 0.45), (-2.5, -0.3, -2.5, 0.3, 0.45)]
+BENCHES = [(5.0, y, 8.0, y, 0.25) for y in (-8.6, 8.6)]
+
+
+class Clutter:
+    """The hoop's stand, two benches, the shooter, and two people who wander about and do not look."""
+
+    def __init__(self, player: np.ndarray, home, rng: np.random.Generator):
+        # as rows of circles
+        self.rng, self.fixed = rng, np.array(
+            [(x0 + k * (x1 - x0), y0 + k * (y1 - y0), r) for x0, y0, x1, y1, r in STAND + BENCHES
+             for k in np.linspace(0, 1, 11)])
+        self.people = np.array([player, *rng.uniform((1, -7), (12, 7), (2, 2))])
+        self.goals, self.pace = self.people.copy(), np.array([0.0, *rng.uniform(0.7, 1.5, 2)])
+        self.touching, self.hits, self.touches = np.zeros(len(self.fixed) + 3, bool), 0, 0
+
+    def step(self, ball: RealBall, pose, v: float, dt: float) -> None:
+        for i in (1, 2):
+            d = self.goals[i] - self.people[i]
+            far = float(np.linalg.norm(d))
+            if far > 0.1:
+                self.people[i] += d / far * self.pace[i] * dt
+            elif self.rng.random() < dt / 2:        # stand about for ~2 s, then go elsewhere
+                self.goals[i] = self.rng.uniform((1, -7), (12, 7))
+        xyr = np.vstack([self.fixed, np.column_stack([self.people, np.full(3, 0.3)])])
+        # ball
+        tall = np.array([0.55] * 11 * len(STAND) + [0.5] * 11 * len(BENCHES) + [1.7] * 3)
+        d = ball.p[:2] - xyr[:, :2]
+        gap = np.linalg.norm(d, axis=1)
+        for i in np.flatnonzero((gap < xyr[:, 2] + ball.r) & (ball.p[2] < tall)):
+            if i == len(self.fixed):                # the shooter just takes it
+                continue
+            n = d[i] / max(gap[i], 1e-6)
+            into = float(ball.v[:2] @ n)
+            if into < 0:
+                ball.v[:2] -= 1.5 * into * n
+        # Robot, a 0.8 x 0.5 m box. People walk into it, too; that does not count,
+        # only the robot closing in on them at more than 0.3 m/s.
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        rel = xyr[:, :2] - pose[:2]
+        fx, fy = rel @ [c, s], rel @ [-s, c]
+        out = np.hypot(fx - np.clip(fx, -0.33, 0.47), fy - np.clip(fy, -0.25, 0.25))
+        touch = out < xyr[:, 2]
+        towards = v * fx / np.maximum(np.hypot(fx, fy), 1e-6)
+        new = touch & ~self.touching & (towards > 0.05)
+        self.hits += int(new[:len(self.fixed)].sum())
+        self.touches += int((new & (towards > 0.3))[len(self.fixed):].sum())
+        self.touching = touch
+
+
 class SimCamera:
     """What the robot's camera reports, and what the tracker BELIEVES about it."""
 
@@ -153,6 +203,20 @@ class SimCamera:
             out.append(Detection(rng.uniform(0, 1536), rng.uniform(0, 864), rng.uniform(4, 40)))
         return self.mount.at(pose + odo), out
 
+    def boxes(self, pose, people: np.ndarray) -> list:
+        """Boxes a person detector would draw. It misses more, the further away they are."""
+        cam, out = self.mount.at(pose), []
+        w, h = cam.size
+        for p in people:
+            far = np.linalg.norm(p - cam.pos[:2])
+            if not cam.sees([*p, 0.62]) or self.rng.random() < np.interp(far, (3, 10), (0.1, 0.7)):
+                continue
+            (u, foot, half), (_, head, _) = cam.project(np.array([[*p, 0.0], [*p, 1.7]]), 0.25)
+            n = self.rng.normal(0, 2 + 0.02 * (foot - head), 4)
+            out.append((max(0, u - half + n[0]), max(0, head + n[1]),
+                        min(w, u + half + n[2]), min(h, foot + n[3])))
+        return out
+
 
 @dataclass
 class Result:
@@ -162,29 +226,37 @@ class Result:
     t_done: float = float("nan")
     bumps: int = 0                   # ball hit the robot's body
     dist: float = 0.0                # metres driven
+    hits: int = 0                    # drove into the stand or a bench
+    touches: int = 0                 # drove into a person
     errors: list = field(default_factory=list)      # (horizon s, metres)
     log: list = field(default_factory=list)
 
 
 def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, latency: float = 0.06,
              t_max: float = 90.0, walls: bool = False,
+             clutter: bool = False, avoid: bool = True,
              keep_log: bool = False, camera=None) -> Result:
     """
     One shot from release until the robot has the ball. predictive=False is
     the Dec 10 design: stay parked until the ball has slowed below 1 m/s.
     walls=True plays in a hall with walls 2 m outside a FIBA court, and the
     robot told where they are. Otherwise the floor goes on for ever.
+    clutter=True adds the hoop's stand, two benches and three people.
+    avoid=False switches the robot's obstacle avoidance off, for comparison.
     camera: something with FPS, next and look() to use instead of SimCamera,
     e.g. one that renders and searches real images.
     """
     cfg = cfg or Config()
     if walls:
-        cfg = replace(cfg, planner=replace(cfg.planner, x_range=WALLS[0], y_range=WALLS[1]))
+        (x0, x1), (y0, y1) = WALLS
+        cfg = replace(cfg, nav=replace(cfg.nav, boundary=((x0, y0), (x1, y0), (x1, y1), (x0, y1))))
+    cfg = replace(cfg, nav=replace(cfg.nav, fixed=tuple(STAND + BENCHES) if clutter and avoid else ()))
     rc = cfg.robot
     ball, player = random_shot(cfg, np.random.default_rng([seed, 1]))
     rng = np.random.default_rng([seed, 2])
     cam, home = camera or SimCamera(cfg, rng), rc.home
 
+    things = Clutter(player, home, np.random.default_rng([seed, 3])) if clutter else None
     fetch = Fetcher(cfg, predictive)
     fetch.released(0.0)
     tr = fetch.tracker
@@ -198,9 +270,10 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
     vel = np.zeros(2)
     cmd = (0.0, 0.0)
     inbox: deque = deque()
+    faces: deque = deque()
     res = Result()
     forecasts: list = []
-    next_ctl = next_plan = 0.0
+    next_ctl = next_plan = next_people = 0.0
     t, dt, bump_at = 0.0, RealBall.DT, -1.0
 
     while t < t_max:
@@ -219,6 +292,12 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
             inbox.append((t, *cam.look(t, ball, pose, vel, odo, tr)))
         while inbox and t >= inbox[0][0] + latency:
             fetch.see(*inbox.popleft())
+
+        if things and avoid and t >= next_people:     # latency: seen now, used in 60 ms
+            next_people += 0.2
+            faces.append((t, cam.mount.at(pose + odo), cam.boxes(pose, things.people)))
+        while faces and t >= faces[0][0] + latency:
+            fetch.nav.see(*faces.popleft())
 
         if t >= next_plan:
             next_plan += 0.1
@@ -247,6 +326,10 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
         turned += vel[1] * dt
         res.dist += abs(vel[0]) * dt
 
+        if things:
+            things.step(ball, pose, vel[0], dt)
+            res.hits, res.touches = things.hits, things.touches
+
         # ball meets robot
         c, s = math.cos(pose[2]), math.sin(pose[2])
         d = ball.p[:2] - pose[:2]
@@ -272,13 +355,11 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
                                 and np.linalg.norm(ball.v) < 0.05):
             res.outcome, res.t_done = "player", t
             break
-        pc = cfg.planner
         if walls:
             for i, (lo, hi) in enumerate(WALLS):
                 if (ball.p[i] < lo + ball.r and ball.v[i] < 0) or (ball.p[i] > hi - ball.r and ball.v[i] > 0):
                     ball.v[i] *= -0.5
-        elif not (pc.x_range[0] < ball.p[0] < pc.x_range[1] and
-                pc.y_range[0] < ball.p[1] < pc.y_range[1]):
+        elif not fetch.nav.area.inside(ball.p[:2])[0]:
             res.outcome, res.t_done = "left", t
             break
     res.made = ball.made

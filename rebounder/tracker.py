@@ -111,7 +111,8 @@ class BallTracker:
             return
         self.advance(t)
         if self.x is not None:
-            lost = self.c.lost_after_s if self.ready else 0.15
+            hidden = not cam.sees(self.x[:3])
+            lost = (self.c.lost_hidden_s if hidden else self.c.lost_after_s) if self.ready else 0.15
             if t - self.t_seen > lost:
                 self.reset()
         if not detections:

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robot boundary</title>
+<link rel="icon" href="data:,">
+<style>
+:root { --bg:#f4f5f7; --panel:#fff; --text:#1b1f24; --muted:#5f6b7a; --border:#d9dee5; --accent:#d9480f;
+  --floor:#ead9bd; --line:#fff; --bad:#c92a2a; --ok:#2b8a3e; --thing:#3b4552; --out:#c9ced6; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111418; --panel:#1a1f25; --text:#e6e9ed; --muted:#8b96a5;
+  --border:#2d353f; --accent:#ff7a3d; --floor:#5b4a33; --line:#cdbfa8; --bad:#ff6b6b; --ok:#51cf66; --thing:#c3ccd6; --out:#262c34; } }
+* { box-sizing:border-box; }
+body { margin:0; height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--text);
+  font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+header { display:flex; align-items:center; gap:10px; padding:10px 14px; background:var(--panel); border-bottom:1px solid var(--border); }
+h1 { font-size:16px; margin:0; flex:1; }
+button { font:inherit; min-height:40px; padding:6px 12px; border-radius:8px; border:1px solid var(--border); background:var(--panel); color:var(--text); cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+button:disabled { opacity:.45; cursor:default; }
+button:focus-visible, input:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#wrap { flex:1; min-height:0; position:relative; }
+svg { position:absolute; inset:0; width:100%; height:100%; touch-action:none; background:var(--out); user-select:none; -webkit-user-select:none; }
+#zoom { position:absolute; right:10px; top:10px; display:flex; flex-direction:column; gap:6px; }
+#zoom button { width:44px; height:44px; font-size:20px; padding:0; }
+footer { background:var(--panel); border-top:1px solid var(--border); padding:10px 14px; display:grid; gap:8px; }
+.row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.muted { color:var(--muted); font-size:13px; }
+#sel { min-height:40px; }
+input[type=number] { font:inherit; width:76px; min-height:40px; padding:4px 6px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--text); }
+#msg { min-height:1.4em; font-size:14px; }
+.bad { color:var(--bad); } .ok { color:var(--ok); }
+.grab { cursor:grab; }
+</style>
+</head>
+<body>
+<header><h1>Where the robot may drive</h1><button id="save" class="primary" disabled>Save</button></header>
+<div id="wrap"><svg id="map" role="img" aria-label="Map of the court with the boundary"></svg>
+  <div id="zoom"><button id="in" aria-label="Zoom in">+</button><button id="out" aria-label="Zoom out">−</button></div></div>
+<footer>
+  <div class="row"><button data-preset="half">Half court</button><button data-preset="court">Whole court</button>
+    <button id="post">+ Post</button><button id="bench">+ Bench</button></div>
+  <div class="row" id="sel"></div>
+  <div id="msg" role="status" class="muted">Loading…</div>
+</footer>
+<script>
+"use strict";
+const key = new URLSearchParams(location.search).get("key") || "";
+const $ = id => document.getElementById(id), svg = $("map"), NS = "http://www.w3.org/2000/svg";
+let S = {boundary: [], fixed: []}, sel = null, span = 24, centre = [8, 0], dirty = false, drag = null;
+const say = (t, c = "muted") => { $("msg").textContent = t; $("msg").className = c; };
+const r2 = v => Math.round(v * 20) / 20;                 // 5 cm steps
+// Hoop at the top. Court x runs down the screen, court y to the right.
+const px = p => [p[1], p[0]];
+const PRESET = { half: [[-1.5,-8.5],[14,-8.5],[14,8.5],[-1.5,8.5]], court: [[-1.5,-8.5],[29.5,-8.5],[29.5,8.5],[-1.5,8.5]] };
+
+function el(tag, a, parent) { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, a[k]); (parent || svg).append(e); return e; }
+function view() {
+  const w = svg.clientWidth || 1, h = svg.clientHeight || 1, u = span / Math.min(h, w * 1.45);   // metres per screen pixel
+  svg.setAttribute("viewBox", [centre[1] - w * u / 2, centre[0] - h * u / 2, w * u, h * u].join(" "));
+  return u;
+}
+function fit() {
+  const X = S.boundary.map(p => p[0]).concat(0, 14), Y = S.boundary.map(p => p[1]).concat(-7.5, 7.5);
+  const w = svg.clientWidth || 1, h = svg.clientHeight || 1, a = [Math.min(...X), Math.max(...X)], b = [Math.min(...Y), Math.max(...Y)];
+  centre = [(a[0] + a[1]) / 2, (b[0] + b[1]) / 2];
+  span = 1.12 * Math.max((a[1] - a[0]) / h, (b[1] - b[0]) / w) * Math.min(h, w * 1.45);
+}
+function court(u) {
+  const L = {fill: "none", stroke: "var(--line)", "stroke-width": Math.max(0.05, 1.5 * u)};
+  el("rect", {x: -7.5, y: 0, width: 15, height: 28, fill: "var(--floor)", stroke: "var(--line)", "stroke-width": L["stroke-width"]});
+  el("path", {...L, d: "M-7.5 14H7.5M1.8 14A1.8 1.8 0 1 0 -1.8 14A1.8 1.8 0 1 0 1.8 14"});
+  for (const f of [p => p, p => 28 - p]) {
+    const s = f(1) > f(0) ? 0 : 1;
+    el("path", {...L, d: `M-2.45 ${f(0)}V${f(5.8)}H2.45V${f(0)}M-6.6 ${f(0)}V${f(2.99)}A6.75 6.75 0 0 ${s} 6.6 ${f(2.99)}V${f(0)}`});
+  }
+  el("path", {d: "M-0.9 1.2H0.9", stroke: "var(--thing)", "stroke-width": Math.max(0.1, 3 * u)});
+  el("circle", {cx: 0, cy: 1.577, r: 0.24, fill: "none", stroke: "var(--accent)", "stroke-width": Math.max(0.05, 2.5 * u)});
+}
+function draw() {
+  svg.replaceChildren(); const u = view(), hit = 22 * u;
+  court(u);
+  const pts = S.boundary.map(px);
+  el("polygon", {points: pts.map(p => p.join()).join(" "), fill: "var(--accent)", "fill-opacity": .16, stroke: "var(--accent)", "stroke-width": 3 * u, "stroke-linejoin": "round"});
+  S.fixed.forEach((f, i) => {
+    const [a, b] = f.length === 5 ? [px(f), px(f.slice(2))] : [px(f), px(f)], on = sel && sel.k === "fixed" && sel.i === i;
+    const line = (w, c, o) => el("line", {x1: a[0], y1: a[1], x2: b[0] + 1e-4, y2: b[1], "stroke-linecap": "round", "stroke-width": w, stroke: c, "stroke-opacity": o});
+    if (on) line(2 * f[f.length - 1] + 8 * u, "var(--accent)", 1);
+    line(2 * f[f.length - 1], "var(--thing)", 1);
+    const t = line(Math.max(2 * f[f.length - 1], 2 * hit), "#000", 0); t.dataset.k = "fixed"; t.dataset.i = i; t.classList.add("grab");
+  });
+  pts.forEach((p, i) => {
+    const q = pts[(i + 1) % pts.length], m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+    if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 90 * u && pts.length < 40) {
+      el("circle", {cx: m[0], cy: m[1], r: 6 * u, fill: "var(--panel)", stroke: "var(--accent)", "stroke-width": 1.5 * u, "stroke-dasharray": `${2.5 * u} ${2 * u}`});
+      const t = el("circle", {cx: m[0], cy: m[1], r: hit, fill: "#000", "fill-opacity": 0}); t.dataset.k = "mid"; t.dataset.i = i; t.classList.add("grab");
+    }
+  });
+  pts.forEach((p, i) => {
+    const on = sel && sel.k === "corner" && sel.i === i;
+    el("circle", {cx: p[0], cy: p[1], r: (on ? 11 : 8) * u, fill: on ? "var(--accent)" : "var(--panel)", stroke: "var(--accent)", "stroke-width": 3 * u});
+    const t = el("circle", {cx: p[0], cy: p[1], r: hit, fill: "#000", "fill-opacity": 0}); t.dataset.k = "corner"; t.dataset.i = i; t.classList.add("grab");
+  });
+}
+function num(label, value, set, min, max) {
+  const l = document.createElement("label"), i = document.createElement("input"); l.className = "row muted"; l.append(label, i);
+  Object.assign(i, {type: "number", step: "0.05", min, max, value: +value.toFixed(2)});
+  i.onchange = () => { const v = parseFloat(i.value); if (isFinite(v)) { set(Math.min(max, Math.max(min, v))); changed(); } panel(); }; return l;
+}
+function panel() {
+  const box = $("sel"); box.replaceChildren();
+  if (!sel) {
+    let a = 0; S.boundary.forEach((p, i) => { const q = S.boundary[(i + 1) % S.boundary.length]; a += p[0] * q[1] - q[0] * p[1]; });
+    const s = document.createElement("span"); s.className = "muted";
+    s.textContent = `${Math.round(Math.abs(a) / 2)} m². Drag a corner to move it, or a dashed dot to add one.`; box.append(s); return;
+  }
+  const del = document.createElement("button"); del.textContent = "Delete"; const corner = sel.k === "corner", o = corner ? S.boundary[sel.i] : S.fixed[sel.i];
+  del.disabled = corner && S.boundary.length <= 3;
+  del.onclick = () => { (corner ? S.boundary : S.fixed).splice(sel.i, 1); sel = null; changed(); panel(); };
+  const shift = (d, v) => { const m = v - (corner || o.length === 3 ? o[d] : (o[d] + o[d + 2]) / 2); o[d] += m; if (o.length === 5) o[d + 2] += m; };
+  const at = d => o.length === 5 ? (o[d] + o[d + 2]) / 2 : o[d];
+  box.append(num("From baseline (m)", at(0), v => shift(0, v), -55, 55), num("From middle (m)", at(1), v => shift(1, v), -55, 55));
+  if (!corner) box.append(num("Radius (m)", o[o.length - 1], v => { o[o.length - 1] = v; }, 0.05, 5));
+  if (o.length === 5) {
+    const t = document.createElement("button"); t.textContent = "Turn"; box.append(t);
+    t.onclick = () => { const c = [at(0), at(1)], h = [(o[2] - o[0]) / 2, (o[3] - o[1]) / 2], q = Math.PI / 4, k = [h[0] * Math.cos(q) - h[1] * Math.sin(q), h[0] * Math.sin(q) + h[1] * Math.cos(q)];
+      o[0] = c[0] - k[0]; o[1] = c[1] - k[1]; o[2] = c[0] + k[0]; o[3] = c[1] + k[1]; changed(); };
+    const len = Math.hypot(o[2] - o[0], o[3] - o[1]);
+    box.append(num("Length (m)", len + 2 * o[4], v => { const c = [at(0), at(1)], n = Math.max(v - 2 * o[4], .01) / 2, d = [(o[2] - o[0]) / (len || 1), len ? (o[3] - o[1]) / len : 1];
+      o[0] = c[0] - n * d[0]; o[1] = c[1] - n * d[1]; o[2] = c[0] + n * d[0]; o[3] = c[1] + n * d[1]; }, .1, 30));
+  }
+  box.append(del);
+}
+function changed() { dirty = true; $("save").disabled = false; say("Not saved yet."); draw(); }
+function where(e) { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()); return [p.y, p.x]; }
+svg.onpointerdown = e => {
+  let {k, i} = e.target.dataset; i = +i; svg.setPointerCapture(e.pointerId); const at = where(e);
+  if (k === "mid") { const p = S.boundary[i], q = S.boundary[(i + 1) % S.boundary.length]; S.boundary.splice(i + 1, 0, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]); k = "corner"; i++; changed(); }
+  sel = k ? {k, i} : null;
+  drag = {at, k, i, from: k ? [...(k === "corner" ? S.boundary : S.fixed)[i]] : null, centre: [...centre], x: e.clientX, y: e.clientY}; draw(); panel();
+};
+svg.onpointermove = e => {
+  if (!drag) return;
+  if (!drag.k) { const u = view(); centre = [drag.centre[0] - (e.clientY - drag.y) * u, drag.centre[1] - (e.clientX - drag.x) * u]; draw(); return; }
+  const p = where(e), d = [p[0] - drag.at[0], p[1] - drag.at[1]]; if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4) return; drag.moved = true;
+  const o = (drag.k === "corner" ? S.boundary : S.fixed)[drag.i], n = drag.from.length === 5 ? 4 : 2, m = [r2(drag.from[0] + d[0]) - drag.from[0], r2(drag.from[1] + d[1]) - drag.from[1]];
+  for (let j = 0; j < n; j++) o[j] = drag.from[j] + m[j % 2];
+  changed();
+};
+svg.onpointerup = svg.onpointercancel = () => { if (drag && drag.moved) panel(); drag = null; };
+$("in").onclick = () => { span = Math.max(4, span / 1.4); draw(); }; $("out").onclick = () => { span = Math.min(140, span * 1.4); draw(); };
+svg.addEventListener("wheel", e => { e.preventDefault(); span = Math.min(140, Math.max(4, span * Math.exp(e.deltaY / 600))); draw(); }, {passive: false});
+document.querySelectorAll("[data-preset]").forEach(b => b.onclick = () => { S.boundary = PRESET[b.dataset.preset].map(p => [...p]); sel = null; fit(); changed(); panel(); });
+const add = f => { S.fixed.push(f); sel = {k: "fixed", i: S.fixed.length - 1}; changed(); panel(); };
+$("post").onclick = () => add([r2(centre[0]), r2(centre[1]), 0.15]); $("bench").onclick = () => add([r2(centre[0]) - 1, r2(centre[1]), r2(centre[0]) + 1, r2(centre[1]), 0.25]);
+async function call(body) { const r = await fetch("area?key=" + encodeURIComponent(key), body ? {method: "POST", body: JSON.stringify(body)} : {}); const j = await r.json(); if (!r.ok) throw Error(j.error); return j; }
+$("save").onclick = async () => { $("save").disabled = true; try { S = await call(S); dirty = false; say("Saved. The robot uses it from its next start.", "ok"); draw(); panel(); } catch (e) { $("save").disabled = false; say("Not saved: " + e.message, "bad"); } };
+window.onbeforeunload = e => { if (dirty) e.preventDefault(); };
+new ResizeObserver(draw).observe(svg);
+call().then(j => { S = j; fit(); draw(); panel(); say("Hoop at the top. Benches and posts are dark shapes."); }).catch(e => say(e.message, "bad"));
+</script>
+</body>
+</html>

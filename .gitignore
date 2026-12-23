@@ -28,6 +28,7 @@ env/
 *.pth
 *.onnx
 !rebounder/ball_nano.onnx
+!rebounder/coco_nano.onnx
 *.task
 *.tflite
 *.mlpackage/

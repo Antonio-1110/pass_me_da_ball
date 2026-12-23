@@ -48,7 +48,8 @@ class TrackerConfig:
     hits_for_deflection: int = 3
     deflection_speed: float = 3.0    # velocity 1-sigma after hitting rim, board or player (m/s)
     min_updates: int = 8             # before the track is trusted
-    lost_after_s: float = 0.7
+    lost_after_s: float = 0.7        # in view and still not found
+    lost_hidden_s: float = 2.0       # where the camera can't see it, e.g. right in front of the robot
 
 
 @dataclass
@@ -58,6 +59,7 @@ class RobotConfig:
     a_max: float = 1.5
     w_max: float = 3.0               # rad/s
     alpha_max: float = 6.0           # rad/s^2
+    a_side: float = 2.0              # turning at speed: v * w stays below this, m/s^2
     mouth_m: float = 0.55            # axle to ball centre when the ball enters the funnel
     pocket_m: float = 0.39           # axle to ball centre once seated
     # The roller's underside is at 0.22 m, so a ball bouncing higher than
@@ -78,12 +80,30 @@ class RobotConfig:
 class PlannerConfig:
     horizon_s: float = 8.0
     dt: float = 0.04
-    # How far it may go after a ball: about 35 m from the hoop, so in practice
-    # until it has the ball. Set this to your walls, or to where a road or steps begin.
-    x_range: tuple = (-35.0, 35.0)
-    y_range: tuple = (-35.0, 35.0)
     player_keepout_m: float = 1.5    # never collect a ball this close to the player
     unseen_s: float = 4.0            # after a shot is released: still no ball in sight, go looking
+
+
+@dataclass
+class NavConfig:
+    # Easiest to set both of these on the map: python -m rebounder.area
+    # Corners [x, y] of the area the robot may drive in, in order. The default
+    # is 35 m to every side of the hoop, which is no real limit.
+    boundary: list = field(default_factory=lambda: [
+        [-35.0, -35.0], [35.0, -35.0], [35.0, 35.0], [-35.0, 35.0]])
+    # Things that never move: [x, y, radius], or [x0, y0, x1, y1, radius] for a bench.
+    # ASSUMED: the padded base of a roll-out hoop. Measure your own.
+    fixed: list = field(default_factory=lambda: [
+        [-1.95, -0.3, -1.95, 0.3, 0.45], [-2.5, -0.3, -2.5, 0.3, 0.45]])
+    edge_m: float = 0.33             # axle to boundary; the nose sticks out about 0.15 m
+    # Closer than that for the last metre to a ball, or one against a wall can't be had
+    # once the odometry is off. The nose is then up to 0.4 m over the line.
+    edge_pickup_m: float = 0.10
+    robot_radius: float = 0.54       # axle to the front corners, so that it can always turn
+    margin: float = 0.10
+    person_margin: float = 0.40
+    person_height: float = 1.7       # only used when their feet are out of the picture
+    remember_s: float = 5.0          # people who are out of view
 
 
 @dataclass
@@ -91,6 +111,10 @@ class DetectorConfig:
     # Trained network, OpenCV runs it. Empty: colour only.
     model: str = str(Path(__file__).with_name("ball_nano.onnx"))
     min_score: float = 0.3
+    # The same network as published, for people and things in the way. Empty: don't look.
+    obstacle_model: str = str(Path(__file__).with_name("coco_nano.onnx"))
+    obstacle_score: float = 0.35
+    obstacle_every: int = 5          # frames; it costs as much as finding the ball
     # -- colour detector --
     # OpenCV HSV, hue 0-179. ASSUMED: tune on your ball and your lights.
     hsv_low: tuple = (1, 80, 60)
@@ -110,12 +134,14 @@ class Config:
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
     robot: RobotConfig = field(default_factory=RobotConfig)
     planner: PlannerConfig = field(default_factory=PlannerConfig)
+    nav: NavConfig = field(default_factory=NavConfig)
     detector: DetectorConfig = field(default_factory=DetectorConfig)
 
 
-def load_config(path: Optional[str] = None) -> Config:
+def load_config(*paths: Optional[str]) -> Config:
+    """Defaults, then each file on top of the one before."""
     cfg = Config()
-    if path:
+    for path in filter(None, paths):
         import yaml
         with open(path, encoding="utf-8") as f:
             _merge(cfg, yaml.safe_load(f) or {})
