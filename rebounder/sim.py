@@ -22,8 +22,10 @@ import numpy as np
 from passer.physics import G, solve_speed
 
 from .config import RIM, Config
+from .deliver import Rounds
 from .fetch import Fetcher
 from .geometry import Camera
+from .locate import Locator
 from .odometry import Odometry
 from .tracker import Detection
 
@@ -126,10 +128,12 @@ BENCHES = [(5.0, y, 8.0, y, 0.25) for y in (-8.6, 8.6)]
 class Clutter:
     """The hoop's stand, two benches, the shooter, and two people who wander about and do not look."""
 
-    def __init__(self, player: np.ndarray, home, rng: np.random.Generator):
+    def __init__(self, player: np.ndarray, home, rng: np.random.Generator, dock=None):
+        self.dock = dock
+        things = STAND + BENCHES + [tuple(f) for f in (dock.fixed() if dock else [])]
         # as rows of circles
         self.rng, self.fixed = rng, np.array(
-            [(x0 + k * (x1 - x0), y0 + k * (y1 - y0), r) for x0, y0, x1, y1, r in STAND + BENCHES
+            [(x0 + k * (x1 - x0), y0 + k * (y1 - y0), r) for x0, y0, x1, y1, r in things
              for k in np.linspace(0, 1, 11)])
         self.people = np.array([player, *rng.uniform((1, -7), (12, 7), (2, 2))])
         self.goals, self.pace = self.people.copy(), np.array([0.0, *rng.uniform(0.7, 1.5, 2)])
@@ -145,11 +149,14 @@ class Clutter:
                 self.goals[i] = self.rng.uniform((1, -7), (12, 7))
         xyr = np.vstack([self.fixed, np.column_stack([self.people, np.full(3, 0.3)])])
         # ball
-        tall = np.array([0.55] * 11 * len(STAND) + [0.5] * 11 * len(BENCHES) + [1.7] * 3)
+        tall = np.array([0.55] * 11 * len(STAND) + [0.5] * 11 * len(BENCHES)
+                        + [1.0] * (len(self.fixed) - 11 * len(STAND + BENCHES)) + [1.7] * 3)
         d = ball.p[:2] - xyr[:, :2]
         gap = np.linalg.norm(d, axis=1)
         for i in np.flatnonzero((gap < xyr[:, 2] + ball.r) & (ball.p[2] < tall)):
             if i == len(self.fixed):                # the shooter just takes it
+                continue
+            if self.dock and i < len(self.fixed) and _in_opening(ball, self.dock):
                 continue
             n = d[i] / max(gap[i], 1e-6)
             into = float(ball.v[:2] @ n)
@@ -173,6 +180,7 @@ class SimCamera:
     """What the robot's camera reports, and what the tracker BELIEVES about it."""
 
     FPS = 30.0
+    MIN_TAG_PX = 25.0                # smaller tags are not found
 
     def __init__(self, cfg: Config, rng: np.random.Generator):
         self.rng, self.next = rng, rng.uniform(0, 1 / self.FPS)
@@ -183,14 +191,34 @@ class SimCamera:
         self.blind_until = 0.0
         self.min_r = cfg.detector.min_radius_px       # smaller than this is not reported
 
-    def look(self, t: float, ball: RealBall, pose, vel, odo, tracker) -> Tuple[Camera, List[Detection]]:
-        rng = self.rng
-        shake = np.radians(rng.normal(0, 0.15, 3)) * min(1.0, abs(vel[0]) + abs(vel[1]))
+    def _true(self, pose, vel) -> Camera:
+        shake = np.radians(self.rng.normal(0, 0.15, 3)) * min(1.0, abs(vel[0]) + abs(vel[1]))
         rx, ry, rz = self.rot_err + shake
         tilt = np.array([[1, -rz, ry], [rz, 1, -rx], [-ry, rx, 1]])
         true = self.mount.at(pose)
-        true = replace(true, R=tilt @ true.R, pos=true.pos + self.pos_err)
-        out = []
+        return replace(true, R=tilt @ true.R, pos=true.pos + self.pos_err)
+
+    def tags(self, corners: dict, pose, vel, people=()) -> list:
+        """[(id, pixels)] of the tags that are big enough in the picture and not behind somebody."""
+        cam, out = self._true(pose, vel), []
+        for k, P in corners.items():
+            P = np.asarray(P)
+            mid, across = P.mean(0), P[1] - P[0]
+            d = mid - cam.pos
+            if (d[0] * across[1] - d[1] * across[0]) > 0 or not all(cam.sees(p) for p in P):
+                continue                             # from behind, or not all of it in the picture
+            u = [np.clip((p - cam.pos[:2]) @ d[:2] / (d[:2] @ d[:2]), 0, 1) for p in people]
+            if any(np.linalg.norm(cam.pos[:2] + s * d[:2] - p) < 0.3 for s, p in zip(u, people)):
+                continue
+            px = cam.project(P, 0.0)[:, :2]
+            sides = np.linalg.norm(px - np.roll(px, 1, axis=0), axis=1)
+            if sides.min() > self.MIN_TAG_PX and self.rng.random() < 0.9:
+                out.append((k, px + self.rng.normal(0, 0.4, px.shape)))
+        return out
+
+    def look(self, t: float, ball: RealBall, pose, vel, odo, tracker) -> Tuple[Camera, List[Detection]]:
+        rng = self.rng
+        true, out = self._true(pose, vel), []
         if rng.random() < 0.25 / self.FPS:            # somebody walks past, ~every 4 s
             self.blind_until = t + rng.uniform(0.1, 0.4)
         if t > self.blind_until and rng.random() < 0.92 and true.sees(ball.p):
@@ -228,14 +256,44 @@ class Result:
     dist: float = 0.0                # metres driven
     hits: int = 0                    # drove into the stand or a bench
     touches: int = 0                 # drove into a person
+    t_back: float = float("nan")     # the thrower has the ball
+    t_home: float = float("nan")     # and the robot is back in place
+    drops: int = 0                   # times it let go of a ball
     errors: list = field(default_factory=list)      # (horizon s, metres)
     log: list = field(default_factory=list)
+
+
+def _in_opening(ball: RealBall, dock):
+    """(how far in, how far left of the middle, way in, left) if the ball is in the dock's flared opening."""
+    if not dock.at or ball.p[2] > 0.3:
+        return None
+    x, y, deg = dock.at
+    h = np.array([math.cos(math.radians(deg)), math.sin(math.radians(deg))])
+    n = np.array([-h[1], h[0]])
+    d = ball.p[:2] - [x, y]
+    a, left = float(d @ h), float(d @ n)
+    return (a, left, h, n) if -ball.r < a < 0.5 and abs(left) < dock.opening_m else None
+
+
+def _into_dock(ball: RealBall, dock) -> bool:
+    """The flares guide a ball that comes in off the middle. True once the rollers have it."""
+    where = _in_opening(ball, dock)
+    if not where:
+        return False
+    a, left, h, n = where
+    if a > dock.funnel_m - 0.05:
+        return float(ball.v[:2] @ h) > 0.1
+    room = dock.opening_m + (dock.throat_m - dock.opening_m) * max(a, 0) / dock.funnel_m - ball.r
+    out = math.copysign(1.0, left)
+    if abs(left) > room and float(ball.v[:2] @ n) * out > -0.2:
+        ball.v[:2] = 0.7 * float(ball.v[:2] @ h) * h - 0.3 * out * n
+    return False
 
 
 def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, latency: float = 0.06,
              t_max: float = 90.0, walls: bool = False,
              clutter: bool = False, avoid: bool = True,
-             keep_log: bool = False, camera=None) -> Result:
+             keep_log: bool = False, camera=None, rounds: bool = False) -> Result:
     """
     One shot from release until the robot has the ball. predictive=False is
     the Dec 10 design: stay parked until the ball has slowed below 1 m/s.
@@ -246,6 +304,9 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
     camera: something with FPS, next and look() to use instead of SimCamera,
     e.g. one that renders and searches real images. If it also has
     fix(t, pose, vel, odometry), that may correct the odometry first.
+    rounds=True goes on after the pickup until the ball is in the thrower and
+    the robot back in place ("returned"). It needs cfg.dock.at. The position is
+    then corrected with the tags on the thrower, not with court lines.
     """
     cfg = cfg or Config()
     if walls:
@@ -257,8 +318,10 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
     rng = np.random.default_rng([seed, 2])
     cam, home = camera or SimCamera(cfg, rng), rc.home
 
-    things = Clutter(player, home, np.random.default_rng([seed, 3])) if clutter else None
-    fetch = Fetcher(cfg, predictive)
+    things = Clutter(player, home, np.random.default_rng([seed, 3]), cfg.dock) if clutter else None
+    fetch = (Rounds if rounds else Fetcher)(cfg, predictive)
+    dock, held, roller = cfg.dock, False, 1
+    loc = Locator(cfg) if rounds else None
     fetch.released(0.0)
     tr = fetch.tracker
     pose = np.array([*home, math.atan2(RIM[1] - home[1], RIM[0] + 0.5 - home[0])])
@@ -275,11 +338,12 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
     res = Result()
     forecasts: list = []
     next_ctl = next_plan = next_people = 0.0
-    t, dt, bump_at = 0.0, RealBall.DT, -1.0
+    t, dt, bump_at, frames = 0.0, RealBall.DT, -1.0, 0
 
     while t < t_max:
         v0 = ball.v.copy()
-        ball.step()
+        if not held and math.isnan(res.t_back):
+            ball.step()
         t += dt
         # Loose from the first contact with rim or board, or the floor for an air ball.
         if not res.t_loose and np.linalg.norm(ball.v - v0) > 0.3:
@@ -290,6 +354,12 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
             odo = np.array(odom.pose) - pose
         if t >= cam.next:
             cam.next += 1 / cam.FPS
+            frames += 1
+            if loc and loc.tags and frames % cfg.court.every == 0:
+                before = odom.pose
+                if loc.see_tags(t, cam.tags(loc.tags, pose, vel, things.people if things else ()), cam.mount, odom):
+                    fetch.moved(before, odom.pose)
+                    odo = np.array(odom.pose) - pose
             if hasattr(cam, "fix"):
                 before = odom.pose
                 if cam.fix(t, pose, vel, odom):
@@ -319,7 +389,10 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
 
         if t >= next_ctl:
             next_ctl += 0.02
-            cmd = fetch.command(t, odom.pose)
+            if rounds:
+                *cmd, roller = fetch.run(t, odom.pose, held)
+            else:
+                cmd = fetch.command(t, odom.pose)
             if keep_log:
                 res.log.append((t, *ball.p, *pose, *(tr.x[:3] if tr.x is not None else [np.nan] * 3),
                                 *(fetch.plan.ball if fetch.plan else (np.nan, np.nan))))
@@ -336,13 +409,37 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
             things.step(ball, pose, vel[0], dt)
             res.hits, res.touches = things.hits, things.touches
 
-        # ball meets robot
         c, s = math.cos(pose[2]), math.sin(pose[2])
+        if rounds:
+            if res.t_back <= t:
+                if fetch.state == "wait":
+                    res.outcome, res.t_home = "returned", t
+                    break
+                continue
+            if held:
+                ball.p = np.array([pose[0] + rc.pocket_m * c, pose[1] + rc.pocket_m * s, ball.r])
+                ball.v[:] = 0
+                if roller > 0:
+                    continue
+                held, res.drops, ball.rolling = False, res.drops + 1, True
+                out = (vel[0] + dock.eject_mps * rng.uniform(0.7, 1.3)) * np.array([c, s])
+                ball.v = np.array([*(out + rng.normal(0, 0.05) * np.array([-s, c])), 0.0])
+            if _into_dock(ball, dock):
+                res.t_back = t
+                ball.p[:] = (0, 0, -50)
+                continue
+
+        # ball meets robot
         d = ball.p[:2] - pose[:2]
         fx, fy = c * d[0] + s * d[1], -s * d[0] + c * d[1]
         if ball.p[2] < rc.max_ball_z + 0.02 and rc.pocket_m < fx < rc.mouth_m and abs(fy) < 0.12:
             closing = vel[0] - (c * ball.v[0] + s * ball.v[1])
-            if closing < 2 * rc.max_closing_mps:      # the roller has it
+            if roller > 0 and closing < 2 * rc.max_closing_mps:      # the roller has it
+                if rounds:
+                    held = True
+                    if math.isnan(res.t_done):
+                        res.t_done = t
+                    continue
                 res.outcome, res.t_done = "collected", t
                 break
         if ball.p[2] < 0.35 + ball.r and -0.33 - ball.r < fx < 0.33 + ball.r and abs(fy) < 0.24 + ball.r:

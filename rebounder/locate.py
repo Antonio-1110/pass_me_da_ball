@@ -32,6 +32,7 @@ class Locator:
     SPACING = 0.15                   # between points on a line (m)
     MAX_POINTS = 400
     MIN_POINTS = 12
+    TAG_PX = 1.0                     # error of a tag's corner in the picture, 1 sigma
     # Errors all points share: how the camera sits on the robot, how well the lines were measured.
     SHARED = np.diag([0.03, 0.03, 0.004, 0.001, 0.001]) ** 2
 
@@ -53,6 +54,10 @@ class Locator:
         # How wrong x, y, heading and tilt may be.
         self.P = np.diag([0.05, 0.05, 0.02, 0.006, 0.006]) ** 2
         self._last: Optional[tuple] = None
+        self.tags = {k: np.array(v) for k, v in cfg.dock.corners().items()}
+        self.lost = False            # True: the pose is a guess, take it from the first tag in view
+        self._odd = 0                # tags in a row that don't fit the pose
+        self._finder = None
 
     def _drift(self, t: float, travelled: float, yaw: float, heading: float) -> None:
         """Add what the odometry may have gone wrong by since the last call."""
@@ -74,7 +79,81 @@ class Locator:
         return replace(mount, R=mount.R @ cv2.Rodrigues(np.array([rx, ry, 0.0]))[0].T)
 
     def correct(self, t: float, frame: np.ndarray, mount: Camera, odo: Odometry) -> bool:
-        """frame: captured at time t. True if lines were found and odo was corrected."""
+        """frame: captured at time t. True if lines or a tag were found and odo was corrected."""
+        tagged = bool(self.tags) and self.see_tags(t, self.find_tags(frame), mount, odo)
+        return self._lines(t, frame, mount, odo) or tagged
+
+    # -- tags --------------------------------------------------------------
+    def find_tags(self, frame: np.ndarray) -> list:
+        """[(id, 4 x 2 pixels)] for the tags on the map."""
+        if self._finder is None:
+            p = cv2.aruco.DetectorParameters()
+            p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+            self._finder = cv2.aruco.ArucoDetector(
+                cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11), p)
+        corners, ids, _ = self._finder.detectMarkers(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+        return [] if ids is None else [(int(i), c[0]) for i, c in zip(ids.ravel(), corners) if int(i) in self.tags]
+
+    def see_tags(self, t: float, found: list, mount: Camera, odo: Odometry) -> bool:
+        """Tags found in the frame captured at time t. True if odo was corrected."""
+        if not found:
+            return False
+        world = np.vstack([self.tags[i] for i, _ in found])
+        px = np.array([mount.undistort(u, v) for _, c in found for u, v in c])
+        pose = np.array([*odo.at(t), *self.tilt])
+        self._drift(t, *odo.raw_at(t), pose[2])
+        if not self.lost:
+            new, P = self._fit_tags(world, px, mount, pose, self.P)
+            d = new - pose
+            if d @ np.linalg.solve(self.P + self.SHARED, d) < 16:
+                self.P, self.tilt, self._odd = P, new[3:], 0
+                odo.move(t, tuple(new[:3]))
+                return True
+            self._odd += 1           # it can't be there. Carried away, if this goes on
+            if self._odd < 5:
+                return False
+        # A small flat thing seen from afar fits two ways, mirrored. Only move if one is clearly better.
+        wide, fits = np.diag([0.5, 0.5, 0.2, 0.006, 0.006]) ** 2, []
+        for start in self._from_nothing(world, px, mount):
+            g, P = self._fit_tags(world, px, mount, np.array([*start, 0.0, 0.0]), wide)
+            off = (self._project(world, mount, g) - px.ravel()) / self.TAG_PX
+            fits.append((off @ off + g[3:] @ g[3:] / 0.006 ** 2, g, P))
+        fits.sort(key=lambda f: f[0])
+        if not fits or fits[0][0] > 4 * len(px) or \
+                any(f[0] < fits[0][0] + 12 and np.linalg.norm(f[1][:2] - fits[0][1][:2]) > 0.2 for f in fits[1:]):
+            return False
+        _, new, self.P = fits[0]
+        self.tilt, self._odd, self.lost = new[3:], 0, False
+        odo.move(t, tuple(new[:3]))
+        return True
+
+    def _project(self, world, mount: Camera, g):
+        return self.camera(mount, g[3:]).at(g[:3]).project(world, 0.0)[:, :2].ravel()
+
+    def _fit_tags(self, world, px, mount: Camera, prior, P):
+        info, g = np.linalg.inv(P), prior
+        for _ in range(4):
+            at = self._project(world, mount, g)
+            J = np.column_stack([(self._project(world, mount, g + e) - at) / 1e-5 for e in 1e-5 * np.eye(5)])
+            A = J.T @ J / self.TAG_PX ** 2
+            g = g + np.linalg.solve(A + info, J.T @ (px.ravel() - at) / self.TAG_PX ** 2 + info @ (prior - g))
+        return g, np.linalg.inv(A + info) + self.SHARED
+
+    @staticmethod
+    def _from_nothing(world, px, mount: Camera) -> list:
+        """The poses that fit the tags alone, with the robot standing on its wheels."""
+        ok, rot, move, _ = cv2.solvePnPGeneric(world, px[:, None], mount.K, None, flags=cv2.SOLVEPNP_IPPE)
+        out = []
+        for r, m in zip(rot, move) if ok else ():
+            R = cv2.Rodrigues(r)[0]
+            body = R.T @ mount.R         # robot axes in the world
+            if body[2, 2] > 0.9:
+                at = (-R.T @ m).ravel() - body @ mount.pos
+                out.append((at[0], at[1], math.atan2(body[1, 0], body[0, 0])))
+        return out
+
+    # -- lines -------------------------------------------------------------
+    def _lines(self, t: float, frame: np.ndarray, mount: Camera, odo: Odometry) -> bool:
         if not len(self.points):
             return False
         pose = np.array([*odo.at(t), *self.tilt])

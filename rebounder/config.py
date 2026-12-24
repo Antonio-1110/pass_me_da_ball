@@ -11,6 +11,7 @@ looking from the baseline into the court, z up.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -139,6 +140,45 @@ class NavConfig:
 
 
 @dataclass
+class DockConfig:
+    """
+    Where the thrower takes the ball in. Seen by a robot that drives in: +ahead
+    is into the thrower, +left is to the left. Sizes from the Dec 2026 design.
+    Neither the thrower's intake nor the robot is built, so all ASSUMED.
+    """
+    at: Optional[list] = None        # [x, y, deg]: middle of the opening, and the way in. None: no thrower
+    opening_m: float = 0.277         # half the width of the flared opening
+    throat_m: float = 0.14           # half the width where the rollers take over ...
+    funnel_m: float = 0.28           # ... this far in
+    # What the robot must not drive into: [ahead, left, ahead, left, radius] lines.
+    body: list = field(default_factory=lambda: [[0.35, 0.0, 0.85, 0.0, 0.25], [0.9, -0.38, 1.5, -0.38, 0.42]])
+    # AprilTags (36h11) that face a robot driving in: [id, ahead, left, height, size of the black square]
+    tags: list = field(default_factory=lambda: [[0, 0.27, -0.30, 0.41, 0.16], [1, 0.27, 0.30, 0.41, 0.16]])
+    # Letting go: with the axle this far in front of the opening, no faster than this.
+    release_m: float = 1.1
+    stop_m: float = 0.75
+    drop_mps: float = 0.8
+    aim_m: float = 0.08              # the ball would cross the opening this close to its middle
+    eject_mps: float = 0.7           # how fast the roller pushes the ball out
+    eject_s: float = 0.4
+    patience_s: float = 2.0           # somebody in front of the opening: after this, look for a way around them
+
+    def world(self, ahead: float, left: float) -> tuple:
+        x, y, deg = self.at
+        c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+        return x + ahead * c - left * s, y + ahead * s + left * c
+
+    def fixed(self) -> list:
+        """The thrower as obstacles, in court coordinates."""
+        return [[*self.world(a, b), *self.world(c, d), r] for a, b, c, d, r in self.body] if self.at else []
+
+    def corners(self) -> dict:
+        """Tag id -> its corners in court coordinates: top left, then clockwise as seen by the camera."""
+        return {int(k): [(*self.world(a, b + q * s / 2), z + p * s / 2) for q, p in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+                for k, a, b, z, s in self.tags} if self.at else {}
+
+
+@dataclass
 class DetectorConfig:
     # Trained network, OpenCV runs it. Empty: colour only.
     model: str = str(Path(__file__).with_name("ball_nano.onnx"))
@@ -169,6 +209,7 @@ class Config:
     nav: NavConfig = field(default_factory=NavConfig)
     detector: DetectorConfig = field(default_factory=DetectorConfig)
     court: CourtConfig = field(default_factory=CourtConfig)
+    dock: DockConfig = field(default_factory=DockConfig)
 
 
 def load_config(*paths: Optional[str]) -> Config:

@@ -178,7 +178,7 @@ class Navigator:
     def __init__(self, cfg: Config):
         self.cfg, self.c = cfg, cfg.nav
         self.area = Area(self.c.boundary)
-        self.fixed = np.array([f if len(f) == 5 else (*f[:2], *f) for f in self.c.fixed], float).reshape(-1, 5)
+        self.fixed = np.array([f if len(f) == 5 else (*f[:2], *f) for f in [*self.c.fixed, *cfg.dock.fixed()]], float).reshape(-1, 5)
         self.people: List[Person] = []
         self._route: Optional[List[np.ndarray]] = None
         self._for = (-1.0, None)
