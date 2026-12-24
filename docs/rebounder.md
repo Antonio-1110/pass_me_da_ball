@@ -97,6 +97,9 @@ the floor in front of the robot drops out of view.
 
 ## Simulation results
 
+**This table and the next were made before the ball filter and the slowing near people were added.** On 200
+newer shots in the hall without people, the current version fetched 195 in 7.7 s (median).
+
 The same 200 shots from 4 to 7.2 m in every row, robot camera only, robot at 2 m/s and 1.5 m/s²:
 
 | Floor | Robot strategy | Fetched | Median time from rebound | 90% within |
@@ -118,10 +121,19 @@ without looking:
 | avoidance off | 199 | 7.2 s | 35 | 3 |
 | avoidance on | 196 | 7.7 s | 6 | 1 |
 
+Slowing down near people came later. 800 other shots, current version, with that rule on and off:
+
+| | Fetched | Median time | Shots in which it drove into a person | Contacts faster than 1 m/s |
+|---|---|---|---|---|
+| rule off | 754 | about 7.9 s | 20 | 8 |
+| rule on (default) | 758 | about 9.2 s | 11 | 2 |
+
+Hits are rare, so the size of the gain is uncertain: on 200 other shots the version before had 1 and this one 3.
+To trade it back for speed, set `nav.step_mps` lower and `nav.unseen_mps` higher.
+
 - "Drove into" means contact while the robot was closing in at more than 0.3 m/s. People also walk into the robot;
   that is not counted.
-- The 6 are not all explained. In the earlier cases that were looked at, the robot turned into a
-  part of the court it had not seen yet, with somebody standing there.
+- In most of the hits that are left somebody walks in from the side, where the camera sees them late or not at all.
 - With avoidance off the simulated robot drives through benches as if they were air, so its times and
   its 199 are flattered.
 - The 2 balls it did not get lay between a bench and the wall, where it does not fit.
@@ -138,29 +150,31 @@ Reproduce: `python -m rebounder.evaluate` `--shots 200 --first-seed 2000` (add `
 ## Finding the ball in real photos
 
 There is no footage from the project's own camera yet, so the detector was tested on public photos:
-basketball pictures from Open Images. Training used 438 photos. The test used 553 others, by
+basketball pictures from Open Images. Training used 438 photos and the rendered pictures described below. The test used 553 others, by
 photographers who are not in the training set. Each photo was scaled so the ball has the size below,
 and a 416 px window around it was searched. Partly hidden and cut-off balls were not counted.
 
 | Ball in the picture (width) | Balls tested | Found by colour | Found by the network | False finds per window, colour | network |
 |---|---|---|---|---|---|
-| 12 px (12 m away) | 230 | 22% | 80% | 0.8 | 0.17 |
-| 20 px (7 m) | 227 | 47% | 91% | 2.0 | 0.07 |
-| 30 px (5 m) | 220 | 42% | 94% | 3.5 | 0.06 |
-| 50 px (3 m) | 194 | 36% | 97% | 4.4 | 0.08 |
-| 100 px (1.5 m) | 109 | 39% | 100% | 3.3 | 0.06 |
+| 12 px (12 m away) | 230 | 22% | 83% | 0.8 | 0.17 |
+| 20 px (7 m) | 227 | 47% | 89% | 2.0 | 0.15 |
+| 30 px (5 m) | 220 | 42% | 94% | 3.5 | 0.08 |
+| 50 px (3 m) | 194 | 36% | 96% | 4.4 | 0.08 |
+| 100 px (1.5 m) | 109 | 39% | 100% | 3.3 | 0.04 |
 
 Colour fails because real balls are brown, dark red or striped as often as orange, and so are floors,
 hands and shirts. The colour detector is still there (`detector.model: ""`) as the fast option.
 These photos are mostly sharp and taken by people standing up; the robot looks up from 0.62 m.
 
-The network is YOLOX-Nano (Apache-2.0), pretrained on COCO, retrained for 2500 steps of 16 crops.
+The network is YOLOX-Nano (Apache-2.0), pretrained on COCO, retrained for 2500 steps of 16 crops from the photos, then
+2000 steps of half photos, half rendered pictures.
 Photos: Open Images, CC BY 2.0, annotations CC BY 4.0, by Google. None are in this repository.
 
 ## Test on rendered pictures
 
 15 stills and one complete missed shot (192 frames) were rendered in Blender from the robot's camera, in the
-project's gym scene. The network was not trained on any of them.
+project's gym scene. The network was not trained on any of them. The numbers are for the network before it was
+also trained on rendered pictures.
 
 | | Colour | Network |
 |---|---|---|
@@ -172,6 +186,26 @@ This replays frames rendered along the path the robot took when it steered by co
 ball 5.4 s after the rebound. The closed loop was not rendered again with the network. The network finds the ball in all 14 stills that
 show it; searching the whole frame, it reports one ball twice in two of them. The rendered frames have
 no motion blur, noise or exposure changes.
+
+## Whole drives on rendered pictures
+
+Here every camera frame is drawn while the robot drives (three.js, 15 frames/s, with motion blur, noise and JPEG
+artefacts), and both networks look at it, so a wrong detection sends the robot the wrong way. Scenes differ in hall or
+outdoors, floor, light, ball colour, cones, and three animated people. Limit: 30 s.
+
+The ball network was also trained on 1,650 such pictures, with other surroundings, floors and walls than the test
+scenes (the same four people models, hoop and ball patterns, though). 24 scenes that were not used while developing:
+
+| | Fetched within 30 s | Median time | Ball found when in view | False balls per frame | Shots with a person hit |
+|---|---|---|---|---|---|
+| before | 20 | 12.8 s | 74% | 0.18 | 0 |
+| now | 20 | 9.1 s | 87% | 0.13 | 1 |
+
+- Before, heads, lamps, windows and knots in wood were taken for balls, and the robot forgot where the real one was.
+  Now a round thing that hangs in the air without falling is not a ball, and nothing takes over from a ball on the floor.
+- Of the 4 it still misses, in 2 the ball lies against a fence or under a bench and the robot stops short of it, then
+  loses it because the camera sees no floor nearer than 0.9 m. In the other 2, people are in the way.
+- These pictures are cleaner than a real court. They show what breaks, not how well it will work.
 
 ## Using it on a real court
 
