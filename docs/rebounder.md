@@ -68,7 +68,7 @@ old boundary until it is restarted. **Without a boundary it may go 35 m from the
 <img src="images/boundary-map.png" width="300" alt="The boundary page on a phone">
 
 - The robot's nose sticks out 0.15 m over the line, and up to 0.4 m during the last metre to a ball.
-  Its position also drifts. Keep the line half a metre or more away from steps and roads.
+  Its position is also a little off, more so where it sees no court lines. Keep the line half a metre or more away from steps and roads.
 - If the ball leaves the boundary, the robot stops at the line and watches it.
 - The boundary is in court coordinates, so it is only as right as the robot's starting position.
 
@@ -204,9 +204,31 @@ scenes (the same four people models, hoop and ball patterns, though). 24 scenes 
 
 - Before, heads, lamps, windows and knots in wood were taken for balls, and the robot forgot where the real one was.
   Now a round thing that hangs in the air without falling is not a ball, and nothing takes over from a ball on the floor.
-- Of the 4 it still misses, in 2 the ball lies against a fence or under a bench and the robot stops short of it, then
-  loses it because the camera sees no floor nearer than 0.9 m. In the other 2, people are in the way.
+- Of the 4 it still missed, in 2 the ball lay against a fence or under a bench and the robot stopped short of it (it gets
+  both now, see the next section). In the other 2, people were in the way.
 - These pictures are cleaner than a real court. They show what breaks, not how well it will work.
+
+## Knowing where it is
+
+Wheels and gyro drift. In every third frame the court lines on the map (`court` in `config.py`, a FIBA
+court by default) are looked for close to where they should be, and the pose and the camera's tilt that fit best are
+used. Tested on rendered pictures with a camera up to about 0.6° and 2 cm off:
+
+| | Wheels and gyro only | With court lines |
+|---|---|---|
+| 120 stills, starting about 22 cm off: error, median / 90% | 22 / 42 cm | 3 / 14 cm |
+| the same stills with a volleyball court painted over it | 22 / 42 cm | 3 / 13 cm |
+| 5 minutes of driving without a break, 3 scenes: median error | 0.6, 1.6 and 1.9 m | 1, 3 and 5 cm |
+| ... largest error | 1.3, 3.4 and 9.8 m | 0.3, 0.5 and 0.8 m |
+
+- Whole fetches in 24 further scenes: 21 of 24 with the lines, 22 without, so no difference. One fetch is too short
+  for the drift to matter much (largest error 0.3 m against 0.7 m). It matters over a session.
+- Three earlier scenes with a ball against a wall or under a bench, one slow (27 s) and two missed: now 7, 14 and 13 s.
+  They were chosen because they went wrong, so this is no measure of how often it helps.
+- In the wooden halls lines were found in only 40 to 50% of the frames. With none in view the pose drifts as before.
+- Your lines have to be on the map. If the court is not FIBA size, measure it and change `court.lines` and `court.arcs`;
+  empty lists switch this off. It cannot find the position from nothing, only correct one that is roughly right.
+- It takes about 17 ms per use on the cloud machine.
 
 ## Using it on a real court
 
