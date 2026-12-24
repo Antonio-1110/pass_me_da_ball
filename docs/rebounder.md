@@ -172,24 +172,34 @@ Reproduce: `python -m rebounder.evaluate` `--shots 200 --first-seed 2000` (add `
 ## Finding the ball in real photos
 
 There is no footage from the project's own camera yet, so the detector was tested on public photos:
-basketball pictures from Open Images. Training used 438 photos and the rendered pictures described below. The test used 553 others, by
+basketball pictures from Open Images. Training used 374 photos and the rendered pictures described below. The test used 553 others, by
 photographers who are not in the training set. Each photo was scaled so the ball has the size below,
 and a 416 px window around it was searched. Partly hidden and cut-off balls were not counted.
 
 | Ball in the picture (width) | Balls tested | Found by colour | Found by the network | False finds per window, colour | network |
 |---|---|---|---|---|---|
-| 12 px (12 m away) | 230 | 22% | 83% | 0.8 | 0.17 |
-| 20 px (7 m) | 227 | 47% | 89% | 2.0 | 0.15 |
-| 30 px (5 m) | 220 | 42% | 94% | 3.5 | 0.08 |
-| 50 px (3 m) | 194 | 36% | 96% | 4.4 | 0.08 |
-| 100 px (1.5 m) | 109 | 39% | 100% | 3.3 | 0.04 |
+| 12 px (12 m away) | 230 | 22% | 80% | 0.8 | 0.05 |
+| 20 px (7 m) | 227 | 47% | 90% | 2.0 | 0.05 |
+| 30 px (5 m) | 220 | 42% | 92% | 3.5 | 0.01 |
+| 50 px (3 m) | 194 | 36% | 95% | 4.4 | 0.05 |
+| 100 px (1.5 m) | 109 | 39% | 98% | 3.3 | 0.05 |
 
 Colour fails because real balls are brown, dark red or striped as often as orange, and so are floors,
 hands and shirts. The colour detector is still there (`detector.model: ""`) as the fast option.
 These photos are mostly sharp and taken by people standing up; the robot looks up from 0.62 m.
 
-The network is YOLOX-Nano (Apache-2.0), pretrained on COCO, retrained for 2500 steps of 16 crops from the photos, then
-2000 steps of half photos, half rendered pictures.
+The network is YOLOX-Nano (Apache-2.0), pretrained on COCO, retrained for 10,000 steps of 64 crops: photos, rendered
+pictures, and basketballs cut from the training photos and pasted into COCO photos of other sports.
+
+Searching for a lost ball halves the frame, so a ball 7 m away is about 10 px wide there. Same test, against the network used before:
+
+| Ball in the searched picture | Found, before | Found, now | False finds, before | now |
+|---|---|---|---|---|
+| 6 px (12 m away) | 4% | 31% | 0.23 | 0.13 |
+| 8 px | 33% | 63% | 0.18 | 0.07 |
+| 10 px (7 m) | 67% | 74% | 0.21 | 0.07 |
+
+From 30 px up it finds 1 to 2 points fewer than before. The whole drives below were run with the network before this one.
 Photos: Open Images, CC BY 2.0, annotations CC BY 4.0, by Google. None are in this repository.
 
 ## Test on rendered pictures
