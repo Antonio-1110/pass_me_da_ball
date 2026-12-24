@@ -214,6 +214,13 @@ def test_search_does_not_cross_off_what_somebody_hides():
     assert left([Person(np.array([3.0, 0.0]), np.zeros(2), 0.0, 0.5)]) > 0.6
 
 
+def test_somebody_who_left_the_picture_is_expected_to_walk_on():
+    nav = Navigator(Config())
+    nav.people = [Person(np.array([1.0, -3.0]), np.array([0.0, 1.0]), 0.0, 0.3)]
+    assert nav.limit(0.1, (0, 0, 0), 2.0) > 1.0             # still well to the side
+    assert nav.limit(2.5, (0, 0, 0), 2.0) < 0.5             # must be about here by now
+
+
 def test_a_rebound_nobody_saw_is_searched_for_from_the_hoop_outwards():
     f = Fetcher(Config())
     f.released(0.0)

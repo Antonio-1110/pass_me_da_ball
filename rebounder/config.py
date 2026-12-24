@@ -134,6 +134,7 @@ class NavConfig:
     remember_s: float = 5.0          # people who are out of view
     step_mps: float = 1.4            # how fast someone close by may step in the way
     doubt_m: float = 0.25            # how wrong the camera may be about where they stand
+    walk_s: float = 3.0              # people out of view are taken to walk on for this long
     unseen_mps: float = 0.5          # where no picture has been searched for people yet
 
 

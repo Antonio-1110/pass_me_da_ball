@@ -83,7 +83,22 @@ Fixed things come from the map. People, dogs, chairs, bags and bicycles come fro
 frame, and are placed by where they touch the floor. The robot plans the shortest way round all of
 them, leaves about 0.4 m extra round people, and brakes for anything straight ahead. Near a person in
 front or to the side it only goes as fast as it can stop if they step towards it, and it keeps to 0.5 m/s in a
-direction until that has been searched for people a few times. A person out of view is remembered for 5 s.
+direction until that has been searched for people a few times. A person out of view is remembered for 5 s, and taken to
+walk on for the first 3 s, or to have stopped anywhere on the way.
+
+**Most people it still drives into come in from the side, just outside the camera's 102° view.** Before, it took people to stand still
+1 s after they left the picture. In two tests on fresh runs (contact: the robot closing in at more than 0.3 m/s):
+
+| | Before | Now | Now, with a camera to each side |
+|---|---|---|---|
+| 4 hours of driving to random places, people often heading for the robot: contacts | 33 | 15 | 1 |
+| ... mean speed | 0.93 m/s | 0.84 m/s | 0.90 m/s |
+| 720 shots with people in the way: shots with a contact | 12 | 7 | not run |
+
+- In the shots it costs about 0.7 s per ball; in 480 of them it fetched 452 of 466 balls within 60 s, before 456 of 467.
+- The side cameras are simulated only: the same type of camera at the same height, turned 80° left and right. The planner takes
+  people from any camera (`Navigator.see`), but `app.py` reads one. On the Pi, two more would cost time that is not measured.
+- Not repeated on rendered pictures.
 
 **This is not a safety system.** The camera sees no floor nearer than 0.9 m, nothing to the side
 or behind, and the network misses people. Benches and posts that are not on the map are not seen at

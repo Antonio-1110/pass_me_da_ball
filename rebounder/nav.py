@@ -218,7 +218,7 @@ class Navigator:
                 q = min(near, key=lambda q: np.linalg.norm(q.p - p))
                 dt = t - q.t
                 guess = q.p + q.v * dt
-                q.p, q.v, q.t = guess + 0.5 * (p - guess), q.v + 0.15 * (p - guess) / max(dt, 0.05), t
+                q.p, q.v, q.t = guess + 0.5 * (p - guess), q.v + 0.3 * (p - guess) / max(dt, 0.05), t
                 q.r += 0.3 * (r - q.r)
                 speed = np.linalg.norm(q.v)
                 q.v *= min(1.0, 2.5 / max(speed, 1e-6))
@@ -238,7 +238,7 @@ class Navigator:
         if body is None:
             out.append(self.area.lines(c.edge_m))
         for q in self.people:
-            now = q.p + q.v * min(t - q.t, 1.0)
+            now = q.p + q.v * min(t - q.t, c.walk_s)
             out.append([[*now, *(now + q.v), q.r + size + person]])
         return Scene(self.area, np.vstack(out), self.fixed)
 
@@ -287,7 +287,9 @@ class Navigator:
         c, a = self.c, self.cfg.robot.a_max
         v = math.inf
         for q in self.people:
-            to = q.p + q.v * min(t - q.t, 1.0) - nose
+            # Out of the picture they may have walked on, or stopped anywhere on the way.
+            age = t - q.t
+            to = _to_line(nose, q.p, q.p + q.v * min(age, c.walk_s)) - nose
             far = float(np.linalg.norm(to))
             if to @ h > -0.4 * far:
                 room = max(far - q.r - 0.3 - c.doubt_m, 0.0)
