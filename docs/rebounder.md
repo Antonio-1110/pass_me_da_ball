@@ -223,6 +223,7 @@ used. Tested on rendered pictures with a camera up to about 0.6° and 2 cm off:
 
 - Whole fetches in 24 further scenes: 21 of 24 with the lines, 22 without, so no difference. One fetch is too short
   for the drift to matter much (largest error 0.3 m against 0.7 m). It matters over a session.
+  In the 3 it missed, it lost sight of the ball and did not find it again in time, once with the ball right beside it.
 - Three earlier scenes with a ball against a wall or under a bench, one slow (27 s) and two missed: now 7, 14 and 13 s.
   They were chosen because they went wrong, so this is no measure of how often it helps.
 - In the wooden halls lines were found in only 40 to 50% of the frames. With none in view the pose drifts as before.
