@@ -159,7 +159,7 @@ class DockConfig:
     stop_m: float = 0.75
     drop_mps: float = 0.8
     aim_m: float = 0.08              # the ball would cross the opening this close to its middle
-    eject_mps: float = 0.7           # how fast the roller pushes the ball out
+    eject_mps: float = 0.9           # how fast the roller pushes the ball out
     eject_s: float = 0.4
     patience_s: float = 2.0           # somebody in front of the opening: after this, look for a way around them
 

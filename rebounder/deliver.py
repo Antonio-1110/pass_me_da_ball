@@ -127,7 +127,14 @@ class Rounds(Fetcher):
             turn = _wrap(math.atan2(-left, max(0.5 * ahead, 0.5)) - err)
             v = math.sqrt(d.drop_mps ** 2 + 1.6 * rc.a_max * max(ahead - d.release_m, 0.0))
         else:
-            turn, v = self._to(t, pose, goals[int(np.argmax(ok))]), rc.v_max
+            goal = goals[int(np.argmax(ok))]
+            turn = self._to(t, pose, goal)
+            # Slow enough by then to turn into the axis there and not swing past it.
+            to = goal - pose[:2]
+            corner = abs(_wrap(math.atan2(to[1], to[0]) - self._way_in))
+            room = 0.5 * self.from_dock((*goal, 0.0))[0] if corner < 2.5 else 0.3
+            v = math.sqrt(rc.a_side * room / max(math.tan(min(corner, 2.5) / 2), 0.05)
+                          + 1.6 * rc.a_max * float(np.linalg.norm(to)))
         return min(v, rc.v_max) * max(0.0, math.cos(turn)) ** 3, self._turn(4 * turn), 1
 
     def _blocked(self, t: float, pose: Pose, ahead: float) -> bool:
