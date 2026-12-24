@@ -16,7 +16,7 @@ the app prints and sends the plan, nothing more.
                  network     court frame, using the              rolling            pursue, or search
                              robot's pose per frame                                 if out of sight
                                       ▲
-                 wheel encoders, gyro ─► odometry
+                 wheel encoders, gyro ─► odometry ◄─ court lines in the frame
 ```
 
 | File | What it does |
@@ -29,6 +29,7 @@ the app prints and sends the plan, nothing more.
 | `nav.py` | Routes round obstacles, inside the boundary; braking for what is ahead |
 | `area.py`, `area.html` | The map page for drawing the boundary |
 | `odometry.py` | Robot pose at the moment a frame was captured |
+| `locate.py` | Corrects that pose with the court lines the camera sees |
 | `dynamics.py` | Ball motion: drag, floor bounce, rolling |
 | `tracker.py` | 3-D state from pixels. Relearns the velocity when the ball hits something |
 | `intercept.py` | Earliest reachable meeting point, wheel commands to get there, search when the ball is out of sight |
@@ -225,7 +226,8 @@ scenes (the same four people models, hoop and ball patterns, though). 24 scenes 
 
 - Reading the wheel encoders and the gyro. `Odometry` turns their numbers into a pose, and nothing
   reads the hardware yet
-- Correcting the drift. `Odometry.reset()` is meant for the AprilTag at the dock; nothing calls it
+- Finding the position from nothing, e.g. after somebody carried the robot. `Odometry.reset()` is meant for the
+  AprilTag at the dock; nothing calls it
 - Motor driver
 - Telling the planner where the player is (`plan(..., player=)`)
 - A bumper switch and emergency stop, see Obstacles

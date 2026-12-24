@@ -54,6 +54,25 @@ class Fetcher:
         """t and cam: when the frame was captured, and where the camera was then."""
         self.tracker.update(t, cam, detections)
 
+    def moved(self, old: Pose, new: Pose) -> None:
+        """
+        The robot turns out to be at `new`, not `old`. What it saw was measured
+        from where it is, so that moves along.
+        """
+        a = new[2] - old[2]
+        R = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+
+        def shift(p):
+            return (p - old[:2]) @ R.T + new[:2]
+
+        if self.tracker.x is not None:
+            x = self.tracker.x
+            x[:2], x[3:5] = shift(x[:2]), R @ x[3:5]
+        if self.search.path is not None:
+            self.search.path = np.column_stack([shift(self.search.path[:, :2]), self.search.path[:, 2:]])
+        for q in self.nav.people:
+            q.p, q.v = shift(q.p), R @ q.v
+
     def think(self, t: float, pose: Pose, speed: float,
               player: Optional[Tuple[float, float]] = None) -> None:
         tr, pc = self.tracker, self.cfg.planner

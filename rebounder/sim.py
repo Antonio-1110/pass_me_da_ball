@@ -244,7 +244,8 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
     clutter=True adds the hoop's stand, two benches and three people.
     avoid=False switches the robot's obstacle avoidance off, for comparison.
     camera: something with FPS, next and look() to use instead of SimCamera,
-    e.g. one that renders and searches real images.
+    e.g. one that renders and searches real images. If it also has
+    fix(t, pose, vel, odometry), that may correct the odometry first.
     """
     cfg = cfg or Config()
     if walls:
@@ -289,6 +290,11 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
             odo = np.array(odom.pose) - pose
         if t >= cam.next:
             cam.next += 1 / cam.FPS
+            if hasattr(cam, "fix"):
+                before = odom.pose
+                if cam.fix(t, pose, vel, odom):
+                    fetch.moved(before, odom.pose)
+                    odo = np.array(odom.pose) - pose
             inbox.append((t, *cam.look(t, ball, pose, vel, odo, tr)))
         while inbox and t >= inbox[0][0] + latency:
             fetch.see(*inbox.popleft())

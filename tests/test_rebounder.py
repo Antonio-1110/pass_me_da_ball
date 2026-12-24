@@ -12,8 +12,10 @@ from rebounder import area
 from rebounder.app import RebounderPipeline, calibrate, load_camera, main, save_camera
 from rebounder.config import RIM, Config, load_config
 from rebounder.dynamics import BallDynamics
+from rebounder.fetch import Fetcher
 from rebounder.geometry import Camera
 from rebounder.intercept import Search, plan
+from rebounder.locate import Locator
 from rebounder.nav import Area, Navigator, Person, Scene
 from rebounder.odometry import Odometry
 from rebounder.detector import BallDetector, BallNet, ObstacleNet
@@ -313,6 +315,61 @@ def _background():
     return bg
 
 
+def _court_picture(cam, court, paint=(235, 235, 235)):
+    """The floor with its lines, seen by cam. Slightly noisy."""
+    v, u = np.mgrid[:cam.size[1], :cam.size[0]]
+    rays = np.stack([(u - cam.cx) / cam.f, (v - cam.cy) / cam.f, np.ones(u.shape)], -1) @ cam.R
+    down = rays[..., 2] < -0.02
+    g = cam.pos[:2] - rays[down][:, :2] * (cam.pos[2] / rays[down][:, 2:])
+    line = np.zeros(len(g), bool)
+    for x0, y0, x1, y1 in court.lines:
+        a, d = np.array([x0, y0]), np.array([x1 - x0, y1 - y0])
+        s = np.clip((g - a) @ d / (d @ d), 0, 1)
+        line |= np.linalg.norm(g - a - s[:, None] * d, axis=1) < court.line_m / 2
+    img = np.full((*u.shape, 3), 150.0)
+    img[down] = np.where(line[:, None], paint, (90, 130, 170))
+    return np.clip(img + np.random.default_rng(0).normal(0, 4, img.shape), 0, 255).astype(np.uint8)
+
+
+def test_court_lines_correct_the_pose_and_the_tilt():
+    cfg = Config()
+    cfg.court.arcs = []
+    true = (6.0, 1.0, 2.6)
+    loc = Locator(cfg)
+    tilted = loc.camera(MOUNT, (0.004, -0.006))
+    img = _court_picture(tilted.at(true), cfg.court)
+    loc.P = np.diag([0.2, 0.2, 0.02, 0.006, 0.006]) ** 2
+    odo = Odometry((6.2, 0.85, 2.62))
+    odo.update(0.0, 3.0, 1.0)
+    odo.update(0.1, 3.1, 1.0)                # moved on since the frame at t = 0
+    assert loc.correct(0.0, img, MOUNT, odo)
+    assert odo.at(0.0) == pytest.approx(true, abs=0.03)
+    assert loc.tilt == pytest.approx((0.004, -0.006), abs=0.002)
+    ahead = np.array(true[:2]) + 0.1 * np.array([np.cos(true[2]), np.sin(true[2])])
+    assert odo.pose[:2] == pytest.approx(ahead, abs=0.03)
+
+
+def test_one_line_corrects_only_across_it_and_no_line_changes_nothing():
+    cfg = Config()
+    cfg.court.lines, cfg.court.arcs = [[0.0, 0.0, 28.0, 0.0]], []
+    true = (6.0, 1.0, -0.8)
+    for paint in ((235, 235, 235), (90, 130, 170)):              # the second is the floor's own colour
+        loc, odo = Locator(cfg), Odometry((6.15, 1.15, -0.8))
+        loc.P = np.diag([0.2, 0.2, 0.005, 1e-4, 1e-4]) ** 2
+        seen = loc.correct(0.0, _court_picture(MOUNT.at(true), cfg.court, paint), MOUNT, odo)
+        assert seen == (paint[0] == 235)
+        assert odo.pose[:2] == pytest.approx((6.15, 1.0 if seen else 1.15), abs=0.04)
+
+
+def test_ball_and_people_move_along_when_the_pose_is_corrected():
+    fetch = Fetcher(Config())
+    fetch.tracker.x = np.array([3.0, 1.0, 0.12, 1.0, 0.0, 0.0])
+    fetch.nav.people = [Person(np.array([2.0, 1.0]), np.zeros(2), 0.0, 0.3)]
+    fetch.moved((1, 1, 0), (0, 1, np.pi / 2))
+    assert fetch.tracker.x == pytest.approx([0, 3, 0.12, 0, 1, 0])
+    assert fetch.nav.people[0].p == pytest.approx((0, 2))
+
+
 def test_detector_while_driving_needs_no_motion():
     img = _render(CAM, [1.8, 0.4, R], _background())
     u, v, r = CAM.project(np.array([1.8, 0.4, R]), R)[0]
@@ -362,7 +419,7 @@ def test_video_to_plan(speed):
     cfg, bg = Config(), _background()
     cfg.detector.model = ""          # colour only; flat discs are not what the network knows
     ball = RealBall(cfg, [1.9, 0.2, 3.1], [1.0, 0.4, 0.5], [0, 0, 0], np.random.default_rng(1))
-    pipe = RebounderPipeline(MOUNT, cfg)
+    pipe, odo = RebounderPipeline(MOUNT, cfg), Odometry(HOME)
     errors, plans = [], []
     for i in range(75):
         x, y, th = HOME
@@ -370,7 +427,8 @@ def test_video_to_plan(speed):
         pose = (x + d * np.cos(th), y + d * np.sin(th), th)
         cam = MOUNT.at(pose)
         # everything moves in the picture when the robot does
-        out = pipe.step(i / 30, _render(cam, ball.p, np.roll(bg, int(20 * d), axis=1)), pose, speed)
+        odo.update(i / 30, d, 0.0)
+        out = pipe.step(i / 30, _render(cam, ball.p, np.roll(bg, int(20 * d), axis=1)), odo)
         if out["ball"] and cam.sees(ball.p):
             errors.append(np.linalg.norm(np.array(out["ball"][:3]) - ball.p))
         plans.append(out["plan"])

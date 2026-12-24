@@ -43,6 +43,7 @@ from .config import load_config
 from .detector import ObstacleNet, make_detector
 from .fetch import Fetcher
 from .geometry import Camera
+from .locate import Locator
 from .odometry import Odometry
 
 
@@ -120,12 +121,17 @@ class RebounderPipeline:
         self.obstacles = ObstacleNet(cfg.detector) if cfg.detector.obstacle_model else None
         self._frames = 0
         self.fetch = Fetcher(cfg)
+        self.locator = Locator(cfg)
         self._last_pose = None
 
-    def step(self, t: float, frame: np.ndarray, pose, speed: float = 0.0) -> dict:
-        """pose: where the robot was (x, y, heading) when the frame was CAPTURED."""
-        fetch, tr, cam = self.fetch, self.fetch.tracker, self.mount.at(pose)
+    def step(self, t: float, frame: np.ndarray, odo: Odometry) -> dict:
+        """t: when the frame was CAPTURED. odo gets corrected if court lines are in view."""
+        fetch, tr, pose = self.fetch, self.fetch.tracker, odo.at(t)
         parked = self._last_pose is not None and np.allclose(pose, self._last_pose, atol=1e-3)
+        if self._frames % self.cfg.court.every == 0 and self.locator.correct(t, frame, self.mount, odo):
+            fetch.moved(pose, odo.at(t))
+            pose = odo.at(t)
+        speed, cam = odo.speed, self.locator.camera(self.mount).at(pose)
         self._last_pose = tuple(pose)
         dets = self.det.detect(frame, cam, tr.expect(t, cam), parked)
         fetch.see(t, cam, dets)
@@ -134,7 +140,7 @@ class RebounderPipeline:
         self._frames += 1
         fetch.think(t, pose, speed)
         v, w = fetch.command(t, pose)
-        out = {"t": round(t, 3), "detections": len(dets), "ball": None, "plan": None,
+        out = {"t": round(t, 3), "robot": [round(float(q), 3) for q in pose], "detections": len(dets), "ball": None, "plan": None,
                "in_the_way": [[round(float(x), 2) for x in q.p] for q in fetch.nav.people],
                "command": [round(float(v), 3), round(float(w), 3)]}
         if tr.ready:
@@ -205,8 +211,7 @@ def main(argv=None):
         while readings and odo.time <= t:     # up to the first reading after the frame
             rt, dist, deg = readings.pop(0)
             odo.update(rt, dist, math.radians(deg))
-        pose = odo.at(t)
-        out = pipe.step(t, frame, pose, odo.speed)
+        out = pipe.step(t, frame, odo)
         line = json.dumps(out)
         print(line, flush=True)
         if sock:
@@ -214,7 +219,7 @@ def main(argv=None):
         if a.show:
             if writer is None:
                 writer = cv2.VideoWriter(a.show, cv2.VideoWriter_fourcc(*"mp4v"), 30, cam.size)
-            writer.write(annotate(frame, out, cam.at(pose), cfg.ball.diameter_m / 2))
+            writer.write(annotate(frame, out, cam.at(out["robot"]), cfg.ball.diameter_m / 2))
     if writer:
         writer.release()
 

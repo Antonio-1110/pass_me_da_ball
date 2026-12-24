@@ -85,6 +85,33 @@ class PlannerConfig:
     unseen_s: float = 4.0            # after a shot is released: still no ball in sight, go looking
 
 
+def _fiba_lines() -> list:
+    half = [[0.0, 2.425, 5.8, 2.425], [0.0, -2.425, 5.8, -2.425], [5.775, -2.45, 5.775, 2.45],
+            [0.0, 6.575, 2.99, 6.575], [0.0, -6.575, 2.99, -6.575], [0.025, -7.5, 0.025, 7.5]]
+    return half + [[28 - x0, y0, 28 - x1, y1] for x0, y0, x1, y1 in half] + [
+        [0.0, 7.475, 28.0, 7.475], [0.0, -7.475, 28.0, -7.475], [14.0, -7.5, 14.0, 7.5]]
+
+
+@dataclass
+class CourtConfig:
+    """
+    Painted lines the robot finds its position by, along their middle. Default:
+    a FIBA court, 28 x 15 m. ASSUMED: measure yours. Both empty: don't use lines.
+    """
+    lines: list = field(default_factory=_fiba_lines)           # [x0, y0, x1, y1]
+    # [centre x, centre y, radius, from, to]: degrees, 0 is along +x, + is to the left
+    arcs: list = field(default_factory=lambda: [
+        [1.575, 0.0, 6.725, -78.0, 78.0], [5.8, 0.0, 1.775, -90.0, 90.0], [14.0, 0.0, 1.775, 0.0, 360.0],
+        [26.425, 0.0, 6.725, 102.0, 258.0], [22.2, 0.0, 1.775, 90.0, 270.0]])
+    line_m: float = 0.05             # width of a line
+    every: int = 3                   # frames
+    min_contrast: float = 10.0       # line against the floor on both sides, of 255
+    # How fast the odometry goes wrong, 1 sigma. ASSUMED.
+    drift_per_m: float = 0.02        # metres per metre driven
+    drift_turn: float = 0.01         # radians per radian turned
+    drift_creep: float = 0.003       # radians per second
+
+
 @dataclass
 class NavConfig:
     # Easiest to set both of these on the map: python -m rebounder.area
@@ -140,6 +167,7 @@ class Config:
     planner: PlannerConfig = field(default_factory=PlannerConfig)
     nav: NavConfig = field(default_factory=NavConfig)
     detector: DetectorConfig = field(default_factory=DetectorConfig)
+    court: CourtConfig = field(default_factory=CourtConfig)
 
 
 def load_config(*paths: Optional[str]) -> Config:
