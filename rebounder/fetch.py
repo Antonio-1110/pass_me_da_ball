@@ -22,8 +22,9 @@ import numpy as np
 from .config import RIM, Config
 from .dynamics import BallDynamics
 from .geometry import Camera
-from .intercept import Plan, Search, drive, plan
+from .intercept import Plan, drive, plan
 from .nav import Navigator
+from .search import Search
 from .tracker import BallTracker, Detection
 
 Pose = Tuple[float, float, float]
@@ -53,6 +54,8 @@ class Fetcher:
     def see(self, t: float, cam: Camera, detections: List[Detection]) -> None:
         """t and cam: when the frame was captured, and where the camera was then."""
         self.tracker.update(t, cam, detections)
+        if self.tracker.x is None:
+            self.search.looked(t, cam)
 
     def moved(self, old: Pose, new: Pose) -> None:
         """
@@ -68,8 +71,7 @@ class Fetcher:
         if self.tracker.x is not None:
             x = self.tracker.x
             x[:2], x[3:5] = shift(x[:2]), R @ x[3:5]
-        if self.search.path is not None:
-            self.search.path = np.column_stack([shift(self.search.path[:, :2]), self.search.path[:, 2:]])
+        self.search.moved(shift)
         for q in self.nav.people:
             q.p, q.v = shift(q.p), R @ q.v
 
@@ -81,8 +83,9 @@ class Fetcher:
         if not tr.ready:
             return
         if not tr.loose:             # a shot on its way: it could come off the hoop to any side
-            if not self._seen:
-                self.search.start((RIM[0] + 0.5, RIM[1]), t)
+            late = self._released is not None and t - self._released > pc.unseen_s
+            if not self._seen and not late:
+                self.search.shot((RIM[0] + 0.5, RIM[1]), t)
             return
         self._seen = True
         S, hit = self.dyn.step(tr.x[None], min(max(t - tr.t, 1e-4), 0.05), tr.bounced)
@@ -112,5 +115,5 @@ class Fetcher:
             return 0.0, 0.0
         if self.search.path is None and self._released is not None \
                 and t - self._released > self.cfg.planner.unseen_s:
-            self.search.start(pose, t)
+            self.search.shot((RIM[0] + 0.5, RIM[1]), self._released + 1.0)   # about when it got there
         return self.search.drive(t, pose)

@@ -148,68 +148,6 @@ def plan(path: np.ndarray, pose: Tuple[float, float, float], speed: float, cfg: 
     return best
 
 
-class Search:
-    """
-    Lost sight of the ball: go where it should be by now and look all the way
-    round. Not there? Look again from further along the way it was rolling,
-    then in a widening spiral, until something else (the tracker, or a person)
-    ends it. Moving on also uncovers a ball that lies against the robot: the
-    camera sees no floor nearer than 0.9 m.
-    """
-    LOOK = 1.2                       # turning speed while looking (rad/s)
-    STEP = 4.0                       # how much further to go for the next look (m)
-
-    def __init__(self, cfg: Config, nav: Navigator):
-        self.cfg, self.nav = cfg, nav
-        self.path: Optional[np.ndarray] = None
-
-    def remember(self, path: np.ndarray, t: float) -> None:
-        """path: predicted ball states from time t on. Call it while the ball is tracked."""
-        self.path, self.t = path, t
-        self.looks = 0               # full turns completed
-        self.last = None             # heading at the previous call, while turning
-        self.moved = True            # since the last full turn
-
-    def start(self, p, t: float) -> None:
-        """A ball is out there, last known direction none: begin with a look round from p."""
-        self.remember(np.array([[p[0], p[1], 0, 0, 0, 0]], float), t)
-
-    def _goal(self, t: float) -> np.ndarray:
-        goal = self.path[min(int((t - self.t) / self.cfg.planner.dt), len(self.path) - 1), :2]
-        if self.looks > 12:          # as far as 48 m out: start again
-            self.looks = 1
-        if self.looks:
-            run = self.path[-1, :2] - self.path[0, :2]
-            a = math.atan2(run[1], run[0]) + (self.looks - 1) * math.pi / 2
-            goal = goal + self.looks * self.STEP * np.array([math.cos(a), math.sin(a)])
-        return self.nav.scene(t).beside(goal)
-
-    def drive(self, t: float, pose: Tuple[float, float, float]) -> Tuple[float, float]:
-        """Wheel command (v m/s, w rad/s)."""
-        if self.path is None:
-            return 0.0, 0.0
-        rc = self.cfg.robot
-        if self.last is None:
-            here, goal, way = np.array(pose[:2]), self._goal(t), None
-            if np.linalg.norm(goal - here) > 1.5:
-                way = self.nav.way(t, pose, goal)
-            if way is not None:      # otherwise it is close, or there is no way: look from here
-                d = way - here
-                self.moved = True
-                err = float(wrap(math.atan2(d[1], d[0]) - pose[2]))
-                w = float(np.clip(4 * err, -rc.w_max, rc.w_max))
-                return (rc.v_max / 2 if abs(err) < 0.3 else 0.0), w
-            if not self.moved:       # a wall is in the way: we just looked from here
-                self.looks += 1
-                return 0.0, 0.0
-            self.last, self.turned = pose[2], 0.0
-        self.turned += float(wrap(pose[2] - self.last))
-        self.last = pose[2]
-        if self.turned > 2 * math.pi:
-            self.looks, self.last, self.moved = self.looks + 1, None, False
-        return 0.0, self.LOOK
-
-
 def drive(plan_: Optional[Plan], pose: Tuple[float, float, float], ball: np.ndarray,
           cfg: Config, nav: Navigator, t: float) -> Tuple[float, float]:
     """

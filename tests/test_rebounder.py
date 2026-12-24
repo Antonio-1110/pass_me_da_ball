@@ -14,11 +14,12 @@ from rebounder.config import RIM, Config, load_config
 from rebounder.dynamics import BallDynamics
 from rebounder.fetch import Fetcher
 from rebounder.geometry import Camera
-from rebounder.intercept import Search, plan
+from rebounder.intercept import plan
 from rebounder.locate import Locator
 from rebounder.nav import Area, Navigator, Person, Scene
 from rebounder.odometry import Odometry
 from rebounder.detector import BallDetector, BallNet, ObstacleNet
+from rebounder.search import Search
 from rebounder.sim import RealBall, run_shot
 from rebounder.tracker import BallTracker, Detection
 
@@ -174,18 +175,55 @@ def test_closed_loop_collects_what_it_should():
     assert sum(r.outcome == "collected" for r in results) >= 7
 
 
-def test_search_goes_where_the_ball_was_heading_and_looks_round():
+def _searching(ball_path, seconds, people=()):
+    """Drive a search in which no picture ever shows a ball. Returns it, and the poses."""
     cfg = Config()
-    s, pose, looked, trail = Search(cfg, Navigator(cfg)), np.zeros(3), 0.0, []
-    s.remember(_rolling(3, 0, 1.0, 0), 0.0)
-    for i in range(3000):            # 60 s
-        v, w = s.drive(i * 0.02, tuple(pose))
+    s, pose, trail = Search(cfg, Navigator(cfg)), np.zeros(3), []
+    s.nav.people = list(people)
+    s.remember(ball_path, 0.0)
+    for i in range(int(seconds * 50)):
+        t = i * 0.02
+        if i % 3 == 0:
+            s.looked(t, MOUNT.at(pose))
+        v, w = s.drive(t, tuple(pose))
         pose += [v * np.cos(pose[2]) * 0.02, v * np.sin(pose[2]) * 0.02, w * 0.02]
-        looked += abs(w) * 0.02
-        trail.append(pose[:2].copy())
-    x, y = np.array(trail).T
-    assert x[np.abs(y) < 0.5].max() > 7              # it rolled off along +x
-    assert y.max() > 2 and looked > 6 * np.pi        # then to the sides
+        trail.append(pose.copy())
+    return s, np.array(trail)
+
+
+def test_search_goes_where_the_ball_was_heading_and_then_looks_elsewhere():
+    s, trail = _searching(_rolling(3, 0, 2.0, 0), 60)
+    assert trail[:750, 0].max() > 5                         # it rolled off along +x
+    assert np.abs(np.diff(trail[:, 2])).sum() > 4 * np.pi   # then all round, and further out
+    assert np.abs(trail[:, 1]).max() > 2
+
+
+def test_search_steps_back_when_the_ball_must_be_at_its_feet():
+    _, trail = _searching(_rolling(0.7, 0, 0.0, 0), 4)
+    back = trail[:, 0] < -0.5
+    assert back.any() and np.abs(trail[:back.argmax(), 2]).max() < 0.1   # before any turning
+
+
+def test_search_does_not_cross_off_what_somebody_hides():
+    def left(people):                # how likely the ball still is where it lay
+        s, _ = _searching(_rolling(5, 0, 0.0, 0), 0.5, people)
+        P = s.guesses(0.5)
+        return s.w[np.linalg.norm(P - [5, 0], axis=1) < 0.5].sum()
+
+    assert left([]) < 0.3
+    assert left([Person(np.array([3.0, 0.0]), np.zeros(2), 0.0, 0.5)]) > 0.6
+
+
+def test_a_rebound_nobody_saw_is_searched_for_from_the_hoop_outwards():
+    f = Fetcher(Config())
+    f.released(0.0)
+    pose = (15.0, 0.0, 0.0)
+    f.command(3.0, pose)
+    assert f.search.path is None                            # too early to give up on it
+    f.command(5.0, pose)
+    P = f.search.guesses(5.0) - RIM[:2]
+    far = np.linalg.norm(P, axis=1)
+    assert 4 < np.median(far) < 12 and (P[:, 0] > 0).mean() > 0.7
 
 
 L_SHAPE = [[0, 0], [10, 0], [10, 10], [6, 10], [6, 4], [0, 4]]

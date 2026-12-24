@@ -32,7 +32,8 @@ the app prints and sends the plan, nothing more.
 | `locate.py` | Corrects that pose with the court lines the camera sees |
 | `dynamics.py` | Ball motion: drag, floor bounce, rolling |
 | `tracker.py` | 3-D state from pixels. Relearns the velocity when the ball hits something |
-| `intercept.py` | Earliest reachable meeting point, wheel commands to get there, search when the ball is out of sight |
+| `intercept.py` | Earliest reachable meeting point, wheel commands to get there |
+| `search.py` | Where to look when the ball is out of sight |
 | `fetch.py` | Puts those together for one ball. The simulator and the app both run this |
 | `sim.py`, `evaluate.py` | Simulated shots, rim, cameras and robot; comparison table |
 | `app.py` | Calibrate a camera, then track from a video or live |
@@ -52,8 +53,12 @@ the ball is still bouncing, and to be there when it first gets low enough:
 
 A miss does not end the attempt. The plan is redone ten times a second, so the robot follows
 a ball it cannot catch and takes it once it has slowed down. If it loses sight of the ball it
-drives to where the ball should be, turns all the way round, and then widens the search. If it
-never saw the ball at all, it starts looking 4 s after the shot.
+keeps a map of where the ball could be (`search.py`): mostly along the predicted path, a few
+places anywhere nearby. Each picture without a ball crosses off what it showed, but not what is
+behind a person, too far away, or on the floor right in front of the robot, where the camera
+can't see. It then turns, steps back or drives, whichever shows the most of what is left for the
+time it takes. If it never saw the ball at all, it starts looking 4 s after the shot, from the hoop
+outwards into the court.
 
 It will not collect a ball within 1.5 m of the player if it is told where the
 player is (`player=`). `app.py` does not pass that yet.
@@ -99,7 +104,8 @@ the floor in front of the robot drops out of view.
 ## Simulation results
 
 **This table and the next were made before the ball filter and the slowing near people were added.** On 200
-newer shots in the hall without people, the current version fetched 195 in 7.7 s (median).
+newer shots in the hall without people, the version with those two fetched 195 in 7.7 s (median). On the 200 shots
+below, on open ground, the current version fetches 195 in 8.8 s and the other 5 end at the player.
 
 The same 200 shots from 4 to 7.2 m in every row, robot camera only, robot at 2 m/s and 1.5 m/s²:
 
@@ -207,6 +213,29 @@ scenes (the same four people models, hoop and ball patterns, though). 24 scenes 
 - Of the 4 it still missed, in 2 the ball lay against a fence or under a bench and the robot stopped short of it (it gets
   both now, see the next section). In the other 2, people were in the way.
 - These pictures are cleaner than a real court. They show what breaks, not how well it will work.
+
+## Finding a ball it lost sight of
+
+The old search drove along the predicted path, turned all the way round, and widened out. The new one is described
+under ["Intercept" means meeting it low](#intercept-means-meeting-it-low). Both on the same shots, none of them used to tune the new one:
+
+| | Old search | New search |
+|---|---|---|
+| Rendered drives, 24 new scenes: fetched within 30 s | 19 | 22 |
+| Simulator, 231 balls, people block the view and three things on the floor look like a ball now and then: within 30 s | 216 | 221 |
+| ... within 60 s | 224 | 226 |
+| ... mean time (60 s if never) | 14.0 s | 13.2 s |
+| ... 90% within | 24.6 s | 21.6 s |
+| Shots in which it drove into a person, 720 such shots | 14 | 17 |
+
+- In the other 2 rendered scenes the ball ended at the player, so the new search got every ball it could. The 3 scenes missed in
+  the section below are fetched now too, in 12 to 21 s. In the 19 scenes both fetched it is about 1 s slower on average, mostly
+  because of one (29 s instead of 7 s).
+- The rendered scenes had been driven once with an earlier version of the new search (also 22), before two later fixes.
+- 14 against 17 is too close to call. In nearly all of these somebody came in from the edge of the picture; none happened while
+  stepping back.
+- In 120 other such shots a robot that is told where the ball is fetched 112. In the other 6 the ball lay where it doesn't fit,
+  such as between a bench and the wall. The new search also got 112, but took 15 s on average instead of 12 s.
 
 ## Knowing where it is
 
