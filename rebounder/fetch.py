@@ -45,6 +45,7 @@ class Fetcher:
         self._ball: Optional[np.ndarray] = None  # state now, moved on between thinks
         self._t = self._speed = 0.0
         self._released: Optional[float] = None
+        self._seen = False           # loose ball seen: what is up in the air after that is something else
 
     def released(self, t: float) -> None:
         self._released = t
@@ -61,8 +62,10 @@ class Fetcher:
         if not tr.ready:
             return
         if not tr.loose:             # a shot on its way: it could come off the hoop to any side
-            self.search.start((RIM[0] + 0.5, RIM[1]), t)
+            if not self._seen:
+                self.search.start((RIM[0] + 0.5, RIM[1]), t)
             return
+        self._seen = True
         S, hit = self.dyn.step(tr.x[None], min(max(t - tr.t, 1e-4), 0.05), tr.bounced)
         self._ball, self._t = S[0], t
         self.path = self.dyn.path(S[0], tr.bounced or bool(hit[0]), pc.horizon_s, pc.dt)

@@ -38,6 +38,7 @@ class BallTracker:
     def __init__(self, cfg: Config):
         self.cfg, self.c = cfg, cfg.tracker
         self.dyn = BallDynamics(cfg)
+        self._still: List[tuple] = []     # (time, direction) of round things that hang in the air
         self.reset()
 
     def reset(self) -> None:
@@ -50,10 +51,11 @@ class BallTracker:
         self.loose = False           # has come off the hoop, or is on the floor
         self._rejected = 0
         self._top = 0.0
+        self._heights: List[tuple] = []   # (time, z) over the last still_s
 
     @property
     def ready(self) -> bool:
-        return self.x is not None and self.n >= self.c.min_updates
+        return self.x is not None and self.n >= self.c.min_updates and not self._hangs
 
     def expect(self, t: float, cam: Camera):
         """(u, v, r) where the ball should appear at time t, or None. Changes nothing."""
@@ -118,7 +120,10 @@ class BallTracker:
         if not detections:
             return
         if self.x is None:
-            self._start(t, cam, max(detections, key=lambda d: d.r))
+            self._still = [q for q in self._still if t - q[0] < 3.0]
+            new = [d for d in detections if all(self._ray(cam, d) @ way < 0.999 for _, way in self._still)]
+            if new:
+                self._start(t, cam, max(new, key=lambda d: d.r))
             return
 
         best = min(((*self._innovation(cam, d), d) for d in detections), key=lambda m: m[3])
@@ -126,24 +131,48 @@ class BallTracker:
             self._rejected += 1
             if self._rejected < self.c.hits_for_deflection:
                 return
+            before = (self.x.copy(), self.P.copy(), self.n, self.loose)
             self._deflected(cam, best[4])
             best = (*self._innovation(cam, best[4]), best[4])
             if best[3] > self.c.gate:     # not a deflection: this is another object
+                if before[2] >= self.c.min_updates and before[0][2] < 0.4:
+                    # A ball on the floor doesn't jump away. Stay with it until it counts as lost.
+                    self.x, self.P, self.n, self.loose = before
+                    self._rejected = 0
+                    return
                 self.reset()
                 self._start(t, cam, best[4])
                 return
-        inn, Pz, K, _, _ = best
+        inn, Pz, K = best[:3]
         self.x = self.x + K @ inn
         self.P = self.P - K @ Pz @ K.T
         self.x[2] = max(self.x[2], self.dyn.r)
         self.n += 1
         self._rejected = 0
         self.t_seen = t
+        self._heights = [h for h in self._heights if t - h[0] < self.c.still_s] + [(t, self.x[2])]
+        if self._hangs and t - self._heights[0][0] > 0.8 * self.c.still_s:
+            self._still.append((t, self._ray(cam, best[4])))     # look at other things for a while
+            self.reset()
+            return
         self._note_phase()
+
+    @property
+    def _hangs(self) -> bool:
+        """
+        Up in the air and not falling: a lamp, a head, a ball in somebody's hands.
+        In 0.5 s gravity moves a free ball at least 0.3 m, even over the top.
+        """
+        z = [h for _, h in self._heights]
+        return bool(z) and min(z) > 0.45 and max(z) - min(z) < 0.2
+
+    def _ray(self, cam: Camera, det: Detection) -> np.ndarray:
+        d = cam.locate(det.u, det.v, det.r, self.dyn.r) - cam.pos
+        return d / np.linalg.norm(d)
 
     def _start(self, t: float, cam: Camera, det: Detection) -> None:
         p = cam.locate(det.u, det.v, det.r, self.dyn.r)
-        ray = (p - cam.pos) / np.linalg.norm(p - cam.pos)
+        ray = self._ray(cam, det)
         rng = np.linalg.norm(p - cam.pos)
         along = (1.0 / det.r + self.c.radius_noise_frac) * rng
         Pp = along ** 2 * np.outer(ray, ray) + 0.03 ** 2 * np.eye(3)
@@ -153,6 +182,7 @@ class BallTracker:
         self.P[:3, :3], self.P[3:, 3:] = Pp, 5.0 ** 2 * np.eye(3)
         self.t = self.t_seen = t
         self.n = 1
+        self._heights = [(t, self.x[2])]
 
     def _deflected(self, cam: Camera, det: Detection) -> None:
         self.P[:3, 3:] = self.P[3:, :3] = 0.0
@@ -166,7 +196,7 @@ class BallTracker:
 
     def _note_phase(self) -> None:
         """A shot on its way to the hoop is not a rebound; everything after it is."""
-        if self.n < self.c.min_updates:
+        if not self.ready:
             return
         z, vz = self.x[2], self.x[5]
         self._top = max(self._top, z)

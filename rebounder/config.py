@@ -50,6 +50,7 @@ class TrackerConfig:
     min_updates: int = 8             # before the track is trusted
     lost_after_s: float = 0.7        # in view and still not found
     lost_hidden_s: float = 2.0       # where the camera can't see it, e.g. right in front of the robot
+    still_s: float = 0.5             # in the air for this long without falling: not a free ball
 
 
 @dataclass
@@ -104,6 +105,9 @@ class NavConfig:
     person_margin: float = 0.40
     person_height: float = 1.7       # only used when their feet are out of the picture
     remember_s: float = 5.0          # people who are out of view
+    step_mps: float = 1.4            # how fast someone close by may step in the way
+    doubt_m: float = 0.25            # how wrong the camera may be about where they stand
+    unseen_mps: float = 0.5          # where no picture has been searched for people yet
 
 
 @dataclass

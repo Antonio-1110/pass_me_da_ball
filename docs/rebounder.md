@@ -75,8 +75,9 @@ old boundary until it is restarted. **Without a boundary it may go 35 m from the
 
 Fixed things come from the map. People, dogs, chairs, bags and bicycles come from the camera, every fifth
 frame, and are placed by where they touch the floor. The robot plans the shortest way round all of
-them, leaves about 0.4 m extra round people, and brakes for anything straight ahead. A person out of view is
-remembered for 5 s.
+them, leaves about 0.4 m extra round people, and brakes for anything straight ahead. Near a person in
+front or to the side it only goes as fast as it can stop if they step towards it, and it keeps to 0.5 m/s in a
+direction until that has been searched for people a few times. A person out of view is remembered for 5 s.
 
 **This is not a safety system.** The camera sees no floor nearer than 0.9 m, nothing to the side
 or behind, and the network misses people. Benches and posts that are not on the map are not seen at

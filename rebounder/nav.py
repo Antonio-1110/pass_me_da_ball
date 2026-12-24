@@ -182,6 +182,7 @@ class Navigator:
         self.people: List[Person] = []
         self._route: Optional[List[np.ndarray]] = None
         self._for = (-1.0, None)
+        self._views: List[Tuple[float, float]] = []    # when people were looked for, and which way
 
     # -- people ------------------------------------------------------------
     def _feet(self, cam: Camera, box: Box) -> Optional[np.ndarray]:
@@ -202,6 +203,8 @@ class Navigator:
 
     def see(self, t: float, cam: Camera, boxes: List[Box]) -> None:
         """People found in one frame (an empty list also says something)."""
+        axis = cam.R[2]                                # the way the camera looks
+        self._views = [q for q in self._views if t - q[0] < 1.0] + [(t, math.atan2(axis[1], axis[0]))]
         for box in boxes:
             p = self._feet(cam, box)
             if p is None:
@@ -273,4 +276,23 @@ class Navigator:
             if bad.any():
                 room = max(s[np.argmax(bad)] - 0.05 - 0.1 * v, 0.0)
                 v = min(v, math.sqrt(2 * self.cfg.robot.a_max * room))
-        return v
+        return min(v, self._careful(t, nose[0], h, pose[2]))
+
+    def _careful(self, t: float, nose: np.ndarray, h: np.ndarray, heading: float) -> float:
+        """
+        Speed at which the robot can still stop before it meets anybody near its
+        front, who may step this way at any moment. Slow too where nobody has
+        looked yet: after a turn, a person there takes a few frames to be found.
+        """
+        c, a = self.c, self.cfg.robot.a_max
+        v = math.inf
+        for q in self.people:
+            to = q.p + q.v * min(t - q.t, 1.0) - nose
+            far = float(np.linalg.norm(to))
+            if to @ h > -0.4 * far:
+                room = max(far - q.r - 0.3 - c.doubt_m, 0.0)
+                v = min(v, math.sqrt(c.step_mps ** 2 + 2 * a * room) - c.step_mps)
+        looked = sum(abs(math.remainder(heading - way, 2 * math.pi)) < 0.6 for _, way in self._views)
+        if looked < 3 and self._views:
+            v = min(v, c.unseen_mps)
+        return max(v, 0.2)

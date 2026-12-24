@@ -14,7 +14,7 @@ from rebounder.config import RIM, Config, load_config
 from rebounder.dynamics import BallDynamics
 from rebounder.geometry import Camera
 from rebounder.intercept import Search, plan
-from rebounder.nav import Area, Navigator, Scene
+from rebounder.nav import Area, Navigator, Person, Scene
 from rebounder.odometry import Odometry
 from rebounder.detector import BallDetector, BallNet, ObstacleNet
 from rebounder.sim import RealBall, run_shot
@@ -115,6 +115,31 @@ def _rolling(x, y, vx, vy):
     return BallDynamics(Config()).path(np.array([x, y, R, vx, vy, 0]), True, 8, 0.04)
 
 
+def test_something_else_does_not_take_over_from_a_ball_on_the_floor():
+    cfg = Config()
+    tr, cam = BallTracker(cfg), MOUNT.at((0, 0, 0))
+    ball, wall = (cam.project(np.array(p), 0.12)[0] for p in ((3, 0.5, 0.12), (5, -2, 2.0)))
+    for i in range(20):
+        tr.update(i / 30, cam, [Detection(*ball)])
+    for i in range(20, 32):          # 0.4 s without the ball, but with a round thing on the wall
+        tr.update(i / 30, cam, [Detection(*wall)])
+    assert tr.ready and tr.x[:2] == pytest.approx((3, 0.5), abs=0.3)
+
+
+def test_a_round_thing_on_the_wall_is_not_a_ball():
+    cfg = Config()
+    tr, cam, dyn = BallTracker(cfg), MOUNT.at((0, 0, 0)), BallDynamics(cfg)
+    lamp = Detection(*cam.project(np.array((6, -2, 2.0)), 0.2)[0])
+    s = np.array([[5.0, 2.0, 1.8, -0.5, -1.0, 1.0]])
+    for i in range(60):
+        tr.update(i / 30, cam, [lamp])
+        assert not tr.ready
+    for i in range(60, 85):          # and it doesn't hide a real one that comes past
+        tr.update(i / 30, cam, [lamp, Detection(*cam.project(s[0, :3], R)[0])])
+        s, _ = dyn.step(s, 1 / 30, False)
+    assert tr.ready and np.linalg.norm(tr.x[:2] - s[0, :2]) < 0.5
+
+
 def test_plan_reaches_a_stopped_ball_from_behind_it():
     p = plan(_rolling(5, 0, 0, 0), (2, 0, 0), 0.0, Config())
     assert p.mode == "chase" and p.heading == pytest.approx(0)
@@ -200,10 +225,22 @@ def test_people_are_placed_by_their_feet_and_kept_clear_of():
     assert len(nav.people) == 1
     assert nav.people[0].p == pytest.approx((4, 0), abs=0.15)
     assert nav.people[0].v[1] > 0.4
-    assert nav.limit(1.0, (0, 0, 0), 2.0) == 2.0
+    assert nav.limit(1.0, (0, 0, 0), 2.0) > 1.8
     assert nav.limit(1.0, (2.6, 0, 0), 2.0) < 0.7
     nav.see(4.0, cam, [])            # looked again, nobody there
     assert not nav.people
+
+
+def test_slow_beside_people_and_where_nobody_has_looked():
+    nav, cam = Navigator(Config()), MOUNT.at((0, 0, 0))
+    for i in range(3):
+        nav.see(0.2 * i, cam, [])
+    assert nav.limit(0.4, (0, 0, 0), 2.0) == 2.0
+    assert nav.limit(0.4, (0, 0, 1.5), 2.0) <= 0.5                   # just turned that way
+    nav.people = [Person(np.array([1.0, 0.9]), np.zeros(2), 0.4, 0.3)]
+    assert nav.limit(0.4, (0, 0, 0), 2.0) < 0.5                      # not in the way, but one step off it
+    nav.people[0].p = np.array([-1.0, 0.0])
+    assert nav.limit(0.4, (0, 0, 0), 2.0) == 2.0                     # behind
 
 
 def test_robot_stays_inside_an_odd_boundary():
