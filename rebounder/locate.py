@@ -154,7 +154,7 @@ class Locator:
 
     # -- lines -------------------------------------------------------------
     def _lines(self, t: float, frame: np.ndarray, mount: Camera, odo: Odometry) -> bool:
-        if not len(self.points):
+        if self.lost or not len(self.points):       # lines look alike: they can't say where from nothing
             return False
         pose = np.array([*odo.at(t), *self.tilt])
         self._drift(t, *odo.raw_at(t), pose[2])

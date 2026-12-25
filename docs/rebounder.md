@@ -2,7 +2,7 @@
 
 `rebounder/` finds a loose ball with the robot's own front camera, predicts its flight, bounces and roll, and
 works out where the rebound robot should meet it. If that fails, it keeps going after the
-ball until it has it. It is separate from
+ball until it has it, and then takes it to the thrower. It is separate from
 `passer/` (it reuses its ball physics and camera classes) because it will run
 for a different machine.
 
@@ -29,12 +29,13 @@ the app prints and sends the plan, nothing more.
 | `nav.py` | Routes round obstacles, inside the boundary; braking for what is ahead |
 | `area.py`, `area.html` | The map page for drawing the boundary |
 | `odometry.py` | Robot pose at the moment a frame was captured |
-| `locate.py` | Corrects that pose with the court lines the camera sees |
+| `locate.py` | Corrects that pose with the court lines and the thrower's tags the camera sees |
 | `dynamics.py` | Ball motion: drag, floor bounce, rolling |
 | `tracker.py` | 3-D state from pixels. Relearns the velocity when the ball hits something |
 | `intercept.py` | Earliest reachable meeting point, wheel commands to get there |
 | `search.py` | Where to look when the ball is out of sight |
 | `fetch.py` | Puts those together for one ball. The simulator and the app both run this |
+| `deliver.py` | The whole round: fetch, take the ball to the thrower, let it go, wait for the next shot |
 | `sim.py`, `evaluate.py` | Simulated shots, rim, cameras and robot; comparison table |
 | `app.py` | Calibrate a camera, then track from a video or live |
 
@@ -272,8 +273,51 @@ used. Tested on rendered pictures with a camera up to about 0.6° and 2 cm off:
   They were chosen because they went wrong, so this is no measure of how often it helps.
 - In the wooden halls lines were found in only 40 to 50% of the frames. With none in view the pose drifts as before.
 - Your lines have to be on the map. If the court is not FIBA size, measure it and change `court.lines` and `court.arcs`;
-  empty lists switch this off. It cannot find the position from nothing, only correct one that is roughly right.
+  empty lists switch this off. Lines cannot give the position from nothing, only correct one that is roughly right.
+  The tags on the thrower can, see the next section.
 - It takes about 17 ms per use on the cloud machine.
+
+## Bringing the ball back
+
+With the thrower's place in the config, the robot takes each ball there and goes back to waiting:
+
+```yaml
+dock:
+  at: [2.6, 3.6, 180]     # middle of the thrower's floor opening, and the direction a ball rolls in
+```
+
+The robot comes in on the opening's axis at up to 0.8 m/s, spins the roller backwards about 1.1 m before the opening
+and brakes. The ball rolls the rest by itself, so the robot never stops to hand it over. If the ball stays next to
+the thrower and the robot sees it, it fetches it again. If somebody stands in front, it waits, then goes round if there is room.
+
+**Finding the way back needs no SLAM.** The thrower stays where it is, so two printed AprilTags on it (36h11, numbers
+0 and 1, 16 cm, one either side of the opening; each fits on A4) say where the robot is every time it comes back. That
+undoes the drift of one trip, also on a court without lines. They also give the position from nothing: start
+`app.py track` without `--robot`, and the robot turns until it sees them. Court lines, where there are any,
+help in between. SLAM would only add something where there are no lines and the tags are out of sight for minutes.
+
+One tag is not enough: from 3 m a small flat tag fits two mirrored positions, and in one round the robot moved itself 2.9 m
+that way. With two tags 60 cm apart that did not happen again.
+
+140 simulated rounds, two people walking about, no court lines, only the tags:
+
+| | |
+|---|---|
+| Ball back in the thrower | 125 |
+| Ball went to the player | 6 |
+| Player stood still in front of the thrower; the robot waited until the 90 s were over | 5 |
+| Never fetched: ball beside a bench, near the player, in the corner by the wall | 3 |
+| Out of time (fetched after 81 s) | 1 |
+| Median time: fetch / back / to its place | 9 / 11 / 1 s, 22 s in all |
+
+- With nobody around, the way back takes 8 s on average (10 s before it learned to slow down for the turn into the axis).
+- A robot that does 3 m/s and 2.5 m/s² instead of 2 and 1.5 would need 14 s per round instead of 17, with nobody around.
+  Four other places and directions for the thrower near the hoop changed it by 1.5 s at most.
+- 216 rendered pictures with the tags: up to 2 m away they are found in all 36 where the robot isn't turning, and the
+  position from that one picture is 2 to 3 cm off (median). At 2 to 4 m it is 14 cm off, further away they are often missed.
+  While the robot turns at 2 rad/s, they are found in 22 of 36 pictures within 4 m, against 72 of 72 without turning.
+- The robot does not learn whether the ball went in unless it sees it. The thrower should tell it.
+- The opening, the roller's push and how the ball rolls into it are assumptions from the Dec 2026 design.
 
 ## Using it on a real court
 
@@ -293,8 +337,7 @@ used. Tested on rendered pictures with a camera up to about 0.6° and 2 cm off:
 
 - Reading the wheel encoders and the gyro. `Odometry` turns their numbers into a pose, and nothing
   reads the hardware yet
-- Finding the position from nothing, e.g. after somebody carried the robot. `Odometry.reset()` is meant for the
-  AprilTag at the dock; nothing calls it
+- A sensor in the robot's pocket (`holding`), and a signal from the thrower that the ball went in
 - Motor driver
 - Telling the planner where the player is (`plan(..., player=)`)
 - A bumper switch and emergency stop, see Obstacles

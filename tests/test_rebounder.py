@@ -11,6 +11,7 @@ import pytest
 from rebounder import area
 from rebounder.app import RebounderPipeline, calibrate, load_camera, main, save_camera
 from rebounder.config import RIM, Config, load_config
+from rebounder.deliver import Rounds
 from rebounder.dynamics import BallDynamics
 from rebounder.fetch import Fetcher
 from rebounder.geometry import Camera
@@ -404,6 +405,91 @@ def test_one_line_corrects_only_across_it_and_no_line_changes_nothing():
         seen = loc.correct(0.0, _court_picture(MOUNT.at(true), cfg.court, paint), MOUNT, odo)
         assert seen == (paint[0] == 235)
         assert odo.pose[:2] == pytest.approx((6.15, 1.0 if seen else 1.15), abs=0.04)
+
+
+def _thrower_picture(cam, dock):
+    """The thrower's tags seen by cam, in front of a grey wall."""
+    img = np.full((cam.size[1], cam.size[0]), 150, np.uint8)
+    for i, world in dock.corners().items():
+        tag = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11), i, 160)
+        tag = cv2.copyMakeBorder(tag, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+        H = cv2.getPerspectiveTransform(np.float32([[20, 20], [180, 20], [180, 180], [20, 180]]) - 0.5,
+                                        np.float32(cam.project(np.array(world), 0.0)[:, :2]))
+        cv2.warpPerspective(tag, H, cam.size, img, cv2.INTER_AREA, cv2.BORDER_TRANSPARENT)
+    img = cv2.GaussianBlur(img, (3, 3), 0) + np.random.default_rng(0).normal(0, 3, img.shape)
+    return cv2.cvtColor(np.clip(img, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+
+def _with_thrower():
+    cfg = Config()
+    cfg.dock.at = [2.6, 3.6, 180.0]
+    return cfg
+
+
+def test_tags_on_the_thrower_correct_the_pose_and_find_it_from_nothing():
+    cfg, true = _with_thrower(), (4.6, 3.9, 3.0)
+    img = _thrower_picture(MOUNT.at(true), cfg.dock)
+    for start, lost in (((4.7, 3.8, 3.03), False), ((0.0, 0.0, 0.0), True)):
+        loc, odo = Locator(cfg), Odometry(start)
+        loc.lost = lost
+        assert loc.correct(0.0, img, MOUNT, odo) and not loc.lost
+        assert odo.pose[:2] == pytest.approx(true[:2], abs=0.08)
+        assert np.cos(odo.pose[2] - true[2]) > 0.9995
+    loc, odo = Locator(cfg), Odometry((8.0, -2.0, 0.0))      # carried here, and it doesn't know
+    for _ in range(8):
+        loc.correct(0.0, img, MOUNT, odo)
+    assert odo.pose[:2] == pytest.approx(true[:2], abs=0.08)
+
+
+def test_a_small_tag_that_fits_two_ways_does_not_move_the_robot():
+    cfg, true = _with_thrower(), (6.6, 3.8, 3.1)
+    cfg.dock.tags = cfg.dock.tags[:1]
+    corners = cfg.dock.corners()
+    rng = np.random.default_rng(1)
+    for _ in range(50):
+        loc, odo = Locator(cfg), Odometry((0.0, 0.0, 0.0))
+        loc.lost = True
+        px = MOUNT.at(true).project(np.array(corners[0]), 0.0)[:, :2] + rng.normal(0, 0.4, (4, 2))
+        if loc.see_tags(0.0, [(0, px)], MOUNT, odo):
+            assert np.cos(odo.pose[2] - true[2]) > 0.9           # not the mirrored one
+
+
+@pytest.mark.parametrize("seed", [2, 5, 7])
+def test_whole_round_brings_the_ball_back(seed):
+    r = run_shot(seed, cfg=_with_thrower(), walls=True, rounds=True, t_max=60)
+    assert r.outcome == "returned" and r.drops == 1
+    assert r.t_back - r.t_done < 20
+
+
+def test_waits_for_somebody_at_the_opening_and_tries_again_when_the_ball_stays():
+    cfg = _with_thrower()
+    robot, pose = Rounds(cfg), (4.4, 3.6, np.pi)
+    robot.nav.people = [Person(np.array([2.9, 3.6]), np.zeros(2), 0.0, 0.3)]
+    for k in range(100):
+        robot.nav.people[0].t = k / 50
+        v, w, roller = robot.run(k / 50, pose, True)
+        assert roller == 1 and abs(w) < 0.5                      # holds on, faces the thrower
+    robot = Rounds(cfg)
+    pose = (3.65, 3.6, np.pi)
+    assert robot.run(0.0, pose, True)[2] == -1 and robot.state == "drop"
+    robot.run(1.0, pose, True)                                   # the roller didn't get it out
+    assert robot.state in ("back", "bring", "drop")
+    robot = Rounds(cfg)
+    robot.run(0.0, pose, True)
+    robot.run(1.0, pose, False)
+    assert robot.state == "home"
+
+
+def test_pipeline_looks_round_for_the_thrower_when_it_starts_anywhere():
+    cfg = _with_thrower()
+    cfg.detector.model = cfg.detector.obstacle_model = ""
+    pipe, odo = RebounderPipeline(MOUNT, cfg), Odometry((0.0, 0.0, 0.0))
+    pipe.locator.lost = True
+    out = pipe.step(0.0, np.full((864, 1536, 3), 150, np.uint8), odo)
+    assert out["robot"] is None and out["command"][0] == 0 and out["command"][1] > 0
+    out = pipe.step(0.1, _thrower_picture(MOUNT.at((4.6, 3.9, 3.0)), cfg.dock), odo, holding=True)
+    assert out["robot"][:2] == pytest.approx((4.6, 3.9), abs=0.08)
+    assert out["state"] == "bring" and out["roller"] == 1
 
 
 def test_ball_and_people_move_along_when_the_pose_is_corrected():

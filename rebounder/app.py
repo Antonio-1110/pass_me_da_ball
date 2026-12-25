@@ -41,6 +41,7 @@ import yaml
 from .area import check
 from .config import load_config
 from .detector import ObstacleNet, make_detector
+from .deliver import Rounds
 from .fetch import Fetcher
 from .geometry import Camera
 from .locate import Locator
@@ -115,17 +116,25 @@ def camera_frames(passer_config: str) -> Iterator[Tuple[float, np.ndarray]]:
 class RebounderPipeline:
     """Frame and robot pose in, ball estimate and robot plan out."""
 
+    LOOK_W = 0.8                     # rad/s; faster smears the tags
+
     def __init__(self, mount: Camera, cfg):
         self.mount, self.cfg = mount, cfg
         self.det = make_detector(cfg.detector)
         self.obstacles = ObstacleNet(cfg.detector) if cfg.detector.obstacle_model else None
         self._frames = 0
-        self.fetch = Fetcher(cfg)
+        self.fetch = Rounds(cfg) if cfg.dock.at else Fetcher(cfg)     # with a thrower: bring it back, too
         self.locator = Locator(cfg)
         self._last_pose = None
 
-    def step(self, t: float, frame: np.ndarray, odo: Odometry) -> dict:
-        """t: when the frame was CAPTURED. odo gets corrected if court lines are in view."""
+    def step(self, t: float, frame: np.ndarray, odo: Odometry, holding: bool = False) -> dict:
+        """
+        t: when the frame was CAPTURED. odo gets corrected if court lines or the thrower's tags
+        are in view. holding: a ball is in the pocket.
+        """
+        if self.locator.lost and not self.locator.correct(t, frame, self.mount, odo):
+            return {"t": round(t, 3), "robot": None, "detections": 0, "ball": None, "plan": None,
+                    "in_the_way": [], "command": [0.0, self.LOOK_W]}      # look round for the thrower
         fetch, tr, pose = self.fetch, self.fetch.tracker, odo.at(t)
         parked = self._last_pose is not None and np.allclose(pose, self._last_pose, atol=1e-3)
         if self._frames % self.cfg.court.every == 0 and self.locator.correct(t, frame, self.mount, odo):
@@ -139,10 +148,12 @@ class RebounderPipeline:
             fetch.nav.see(t, cam, self.obstacles.detect(frame))
         self._frames += 1
         fetch.think(t, pose, speed)
-        v, w = fetch.command(t, pose)
+        v, w, *roller = fetch.run(t, pose, holding) if self.cfg.dock.at else fetch.command(t, pose)
         out = {"t": round(t, 3), "robot": [round(float(q), 3) for q in pose], "detections": len(dets), "ball": None, "plan": None,
                "in_the_way": [[round(float(x), 2) for x in q.p] for q in fetch.nav.people],
                "command": [round(float(v), 3), round(float(w), 3)]}
+        if roller:
+            out["state"], out["roller"] = fetch.state, roller[0]
         if tr.ready:
             out["ball"] = [round(float(q), 3) for q in tr.x]
         p = fetch.plan
@@ -183,8 +194,8 @@ def main(argv=None):
     src.add_argument("--passer-config", help="live, using this file's camera section")
     r.add_argument("--config", help="YAML with values that differ from rebounder/config.py")
     r.add_argument("--area", help="boundary and obstacles drawn with python -m rebounder.area")
-    r.add_argument("--robot", type=float, nargs=3, required=True,
-                   metavar=("X", "Y", "DEG"), help="where the robot is at the start")
+    r.add_argument("--robot", type=float, nargs=3, metavar=("X", "Y", "DEG"),
+                   help="where the robot is at the start. Not needed with a thrower (dock) in --config")
     r.add_argument("--odometry", help="CSV recorded with the video, see above")
     r.add_argument("--udp", help="host:port to send each line to")
     r.add_argument("--show", help="write an annotated video here")
@@ -197,9 +208,13 @@ def main(argv=None):
     check(cfg.nav.boundary, cfg.nav.fixed)
     if a.odometry and not a.video:
         raise SystemExit("--odometry goes with --video")
-    odo = Odometry((a.robot[0], a.robot[1], math.radians(a.robot[2])))
+    if not a.robot and not cfg.dock.at:
+        raise SystemExit("say where the robot is with --robot, or where the thrower is with dock in --config")
+    x, y, deg = a.robot or (0.0, 0.0, 0.0)
+    odo = Odometry((x, y, math.radians(deg)))
     readings = np.loadtxt(a.odometry, delimiter=",", ndmin=2).tolist() if a.odometry else []
     pipe = RebounderPipeline(cam, cfg)
+    pipe.locator.lost = not a.robot
     sock = addr = writer = None
     if a.udp:
         host, port = a.udp.rsplit(":", 1)
@@ -219,7 +234,7 @@ def main(argv=None):
         if a.show:
             if writer is None:
                 writer = cv2.VideoWriter(a.show, cv2.VideoWriter_fourcc(*"mp4v"), 30, cam.size)
-            writer.write(annotate(frame, out, cam.at(out["robot"]), cfg.ball.diameter_m / 2))
+            writer.write(annotate(frame, out, cam.at(out["robot"]), cfg.ball.diameter_m / 2) if out["robot"] else frame)
     if writer:
         writer.release()
 
