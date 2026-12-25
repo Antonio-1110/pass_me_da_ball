@@ -77,6 +77,7 @@ class DirectorConfig:
     ball_past_m: float = 1.0         # the ball this far past it, players are never all on one side
     leave_mps: float = 0.8           # play moves towards the other half: at least this fast
     follow_mps: float = 1.8          # this fast: keep the ball within travel_zone already
+    near_m: float = 9.0              # a ball further along the court from the middle of the players is not the game ball
     settle_s: float = 2.5            # and don't change back within this long
     side_s: float = 0.3              # smoothing of where play is and how it moves
     min_players: int = 3

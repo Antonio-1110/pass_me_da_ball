@@ -96,12 +96,19 @@ class OverheadCamera:
         return eye + ray(az, el) * far
 
     def _move_tracks(self, eye: np.ndarray) -> None:
-        """The camera flew on since the last picture: the same balls are now in other directions."""
+        """
+        The camera flew on since the last picture: the same balls are now in other directions.
+        What may be lying on the floor is taken to lie there. Its size is too rough: with that alone a
+        spare ball would seem to move whenever the camera does.
+        """
         old, self._track_eye = self._track_eye, eye.copy()
         if old is None or np.linalg.norm(eye - old) < 1e-3:
             return
         for k in self.picker.tracks:
-            az, el, _ = direction(eye, self._ball_point(old, k, *k.x[0]))
+            p, ground = self._ball_point(old, k, *k.x[0]), floor(old, *k.x[0], BALL_R)
+            if ground is not None and np.linalg.norm(ground - old) < 1.4 * np.linalg.norm(p - old):
+                p = ground
+            az, el, _ = direction(eye, p)
             shift = np.array([az, el]) - k.x[0]
             k.x[0] += shift
             k.path = deque((t, a + shift[0], e + shift[1]) for t, a, e in k.path)
@@ -139,15 +146,22 @@ class OverheadCamera:
                 return False
             return v.inside(u, w)
 
-        def size_fits(d: Detection) -> bool:
-            """Too small for a ball even on the floor behind it, or so big that it would touch the camera."""
+        def possible(d: Detection) -> bool:
+            """Could this be the game ball, judging by its size and by where it would lie on the floor?"""
             far = v.ball_distance(d.u, d.v, d.r)
             ground = floor(pose.eye, *v.direction(d.u, d.v, *at))
-            return far > 1.5 and (ground is None or far < 1.4 * np.linalg.norm(ground - pose.eye))
+            if ground is None or far < 1.5:           # so big that it would touch the camera
+                return ground is None and far >= 1.5
+            lies = far * 1.25 / np.linalg.norm(ground - pose.eye)
+            if lies > 1.75:                           # too small for a ball even on the floor
+                return False
+            c = self.cfg.court                        # on the floor next to the court: a spare one
+            beside = max(-ground[0], ground[0] - c.length, -ground[1], ground[1] - c.width) > c.margin
+            return not (beside and lies > 1)
 
         with self._lock:
             self._move_tracks(pose.eye)
-            self.finds = [d for d in finds if size_fits(d)]
+            self.finds = [d for d in finds if possible(d)]
             self.picker.observe(t, [(*v.direction(d.u, d.v, *at), d.r) for d in self.finds], looked)
             if people is not None:
                 self.people = list(people)

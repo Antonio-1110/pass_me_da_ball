@@ -150,6 +150,14 @@ def test_the_view_moves_only_as_far_as_the_ball_needs():
     assert d.update(1.2, eye, middle, 20.0).aim == pytest.approx(home)
 
 
+def test_a_ball_far_from_everybody_does_not_hold_the_camera():
+    d = director()
+    d.see_players(0.0, feet(22.0))
+    eye, home = d.shot(1)
+    s = d.update(0.0, eye, direction(eye, (6.0, 12.0, 0.5))[:2], 6.0)
+    assert s.why == "players" and s.aim == pytest.approx(home)
+
+
 def test_an_empty_half_means_play_is_in_the_other_one():
     d = director()
     s = run(d, [21.0] * 10 + [None] * 40)
@@ -231,17 +239,30 @@ def test_stops_for_good_when_something_is_wrong(break_it, why):
     assert "fault" not in cam.control(1.04, plant.sensors()).why
 
 
-def test_a_ball_on_the_floor_stays_a_spare_one_while_the_camera_flies():
+def test_a_ball_left_on_the_court_stays_a_spare_one_while_the_camera_flies():
     cam, plant = hang()
-    ball = (15.0, 15.9, 0.12)
+    ball = (15.0, 14.5, 0.12)
 
     def look(pose):
         az, el, dist = direction(pose.eye, ball)
         u, v = cam.view.pixel(az, el, pose.pan, pose.tilt)
-        return [Detection(u, v, cam.view.f * 0.12 / dist)], people_at(cam, 18.0)(pose)[1]
-    fly(cam, plant, 6, pictures=look)
-    assert abs(plant.p[0] - 14) > 1.5 and cam.picker.ball is None
-    assert [k.spare for k in cam.picker.tracks] == [True]
+        return [Detection(u, v, cam.view.f * 0.12 / dist * 1.35)], people_at(cam, 18.0)(pose)[1]
+    for k in range(60):
+        fly(cam, plant, 0.1, k / 10, look)
+        assert cam.picker.ball is None
+    assert abs(plant.p[0] - 14) > 1.5
+    assert any(k.spare for k in cam.picker.tracks)
+
+
+def test_a_ball_beside_the_court_is_not_even_considered():
+    cam, plant = hang()
+    fly(cam, plant, 0.1)
+
+    def find(p):
+        az, el, dist = direction(plant.p, p)
+        return Detection(*cam.view.pixel(az, el, plant.pan, plant.tilt), cam.view.f * 0.12 / dist)
+    cam.take(0.05, [find((15.0, 16.3, 0.12)), find((13.0, 9.0, 1.0)), find((15.0, 14.5, 2.5))])
+    assert len(cam.finds) == 2
 
 
 def test_keeps_made_up_games_in_the_picture():

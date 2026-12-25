@@ -119,11 +119,13 @@ class Director:
             self._t_play = now
             return Shot(None, None, HALVES[self.half], "nothing")
         players = self.players if now - self._t_players < 1.0 else None
+        if ball is not None and players is not None and abs(ball_x - players) > c.near_m:
+            ball = None                               # so far from everybody: not the game ball
         if ball is None and players is None:
             return self._search(now)
         self._t_play, self._crossed = now, False
         play = ball_x if players is None else players
-        self._choose(play, ball_x if trust > 0.5 else None, now)
+        self._choose(play, ball_x if ball is not None and trust > 0.5 else None, now)
         to, home = self.shot(self.half)
         aim = home
         self._ran = self.leaving()

@@ -121,7 +121,7 @@ class World(Side):
             if expect is not None and max(abs(u - expect[0]), abs(v - expect[1])) > side:
                 seen = False
             if seen:
-                finds.append(Detection(u + r.normal(0, 1), v + r.normal(0, 1), rad * r.uniform(0.9, 1.1)))
+                finds.append(Detection(u + r.normal(0, 1), v + r.normal(0, 1), rad * r.uniform(0.75, 1.25)))
         for _ in range(r.poisson(self.s.false_per_frame)):
             u, v = r.uniform(0, view.w), r.uniform(0, view.h)
             if expect is not None:
