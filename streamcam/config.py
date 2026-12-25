@@ -17,7 +17,7 @@ from rebounder.config import DetectorConfig
 @dataclass
 class ViewConfig:
     size: tuple = (1920, 1080)
-    hfov_deg: float = 60.0           # ASSUMED: measure your lens (streaming resolution, stabilisation off)
+    hfov_deg: float = 75.0           # ASSUMED: measure your lens (streaming resolution, stabilisation off)
     tilt_deg: float = 0.0            # how far the camera looks down
     delay_s: float = 0.05            # ASSUMED: from the light to the picture arriving here
 
@@ -57,25 +57,35 @@ class TrackConfig:
 @dataclass
 class DirectorConfig:
     """Parts of the picture are given as a share of half its width: 0 middle, 1 edge."""
-    players: float = 0.6             # aim between the ball (0) and the middle of the players (1) ...
-    ball_zone: float = 0.35          # ... but the ball stays within this
-    start: float = 0.30              # when: start turning if the aim is this far off ...
-    stop: float = 0.10               # ... and stop once it is this close
+    half_court_deg: float = 30.0     # where the camera points to show one half of the court
+    # Show the other half once play moves that way and, going on for ahead_s, would be this close to half court.
+    side_deg: float = 0.0
+    ahead_s: float = 1.0
+    settle_s: float = 2.5            # and don't change back within this long
+    side_s: float = 0.3              # smoothing of where play is and how it moves
+    exit: float = 0.35               # lost out here, on the side of the other half: that is where it went
+    leave_dps: float = 6.0           # play moves towards the other half: at least this fast
+    min_players: int = 3             # fewer moving people than this don't count as play
+    ball_zone: float = 0.85          # leave that view only as far as it takes to keep the ball within this
+    leave_zone: float = 0.4          # tighter while play moves towards the other half
+    start: float = 0.50              # when: start turning if the aim is this far off ...
+    wait_s: float = 0.4              # ... for this long ...
+    edge: float = 0.90               # ... or at once if the ball is this far out
+    stop: float = 0.10               # stop once the aim is this close
     gain: float = 1.3                # how fast: deg/s for every degree off
-    edge: float = 0.65               # ball further out than this: hurry ...
-    edge_gain: float = 3.0           # ... with this gain
-    run_dps: float = 10.0            # play that moves this fast goes to the other end: keep up with it fully
+    calm_dps: float = 45.0           # no faster than this, unless the ball is at the edge or lost
+    edge_gain: float = 3.0           # with the ball out at the edge
     lead_s: float = 0.15             # look this far ahead
     smooth_s: float = 0.35           # time constant for the aim's speed
+    run_dps: float = 10.0            # play that moves this fast goes to the other end: keep up with it fully
     players_smooth_s: float = 0.4
-    ease_s: float = 0.20             # rounds off starts and stops
+    ease_s: float = 0.25             # rounds off starts and stops
     # Somebody who was in the same place (this close) in half of the last looks is a spectator.
     stand_deg: float = 0.7
     looks: int = 4
     # Ball and players lost for this long: look at one end of the court, then the other.
-    search_after_s: float = 1.0
-    search_run_s: float = 0.2        # lost while play was on its way to the other end: go there at once
-    search_deg: float = 38.0         # where the camera points to show one half
+    search_after_s: float = 1.2
+    search_run_s: float = 0.2        # lost while play was on its way to the other half: go there at once
     search_wait_s: float = 1.0       # look there for this long
     search_turns: int = 4            # after this many ends (a break, the game is over) wait at half court ...
     rest_s: float = 15.0             # ... this long before looking again

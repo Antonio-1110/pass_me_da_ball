@@ -313,6 +313,8 @@ def score(rows: np.ndarray, half: float) -> dict:
             "longest without ball s": longest / 30,
             "players in picture %": 100 * np.mean(rows[:, 6]),
             "camera still %": 100 * np.mean(~turning),
+            "moves /min": np.sum(turning[1:] & ~turning[:-1]) / minutes,
+            "degrees turned /min": np.sum(abs(np.diff(rows[:, 1]))) / minutes,
             "changes of direction /min": np.sum(way[1:] != way[:-1]) / minutes,
             "mean acceleration deg/s2": float(np.mean(abs(np.diff(v))) * 30),
             "ball direction 5 deg off %": 100 * np.mean(known & (abs(rows[:, 5] - rows[:, 3]) > 5))}

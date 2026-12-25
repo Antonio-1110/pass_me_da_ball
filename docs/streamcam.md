@@ -14,13 +14,15 @@ picture ─► ball network ─► which find is the game ball ─┐
       └──► people network ─► who is playing ────────────┴─► aim ─► when: far enough off? ─► how fast ─► deg/s
 ```
 
-- **Aim.** Following the ball itself swings the picture with every pass. The camera frames the players
-  instead, and moves over only as far as needed to keep the ball well inside the picture.
-- **When.** It stands still until the aim is 30% of half a picture off. Then it turns in one go until it is within 10%.
-- **How fast.** In proportion to how far it is off, plus the speed of play itself on a fast break, within the
-  motor's speed and acceleration. It hurries when the ball gets near the edge.
-- **Ball hidden.** It follows the players. Players are people who move; spectators mostly stand still.
-- **Nothing to follow.** It looks at both ends of the court, then waits at half court and looks again every 15 s.
+- **Aim.** Viewers want a picture that stands still. There is one view for each half of the court, and the camera
+  holds it while play stays in that half, whatever the ball does.
+- **When.** It turns once, when play is on its way to the other half. In between it leaves the view only if the ball
+  would go out of the picture.
+- **How fast.** In proportion to how far it is off, plus the speed of play, up to 45 deg/s. It goes faster only when
+  the ball is at the edge of the picture or lost.
+- **Ball hidden.** The players decide which half it is. Players are people who move; spectators mostly stand still.
+- **Nothing to follow.** It looks at the other half, then at both ends in turn, then waits at half court and looks again
+  every 15 s.
 - **Spare balls.** A ball that lies still is not the game ball.
 
 ## Using it
@@ -33,6 +35,9 @@ python -m streamcam.app try game.mp4 --wide-hfov 110 -o out.mp4
 # live, one JSON line about 30 times a second, also over UDP to the motor's controller
 python -m streamcam.app live --camera 0 --udp 192.168.1.50:5006 --config my.yaml
 ```
+
+`try` can only turn as far as the wide picture reaches: 110 degrees leaves 17 each way for a 75 degree view.
+Use a wider camera or a smaller `view.hfov_deg`.
 
 `{"t": 12.3, "speed_dps": -14.2, "turning": true, "pan_deg": 8.1, "aim_deg": -3.0, "why": "ball"}`
 
@@ -48,38 +53,40 @@ straight across. That is 0 degrees. Then set in the config file:
 | `view.tilt_deg` | How far the camera looks down |
 | `motor.max_speed_dps`, `max_accel_dps2` | What the motor can do |
 | `motor.min_deg`, `max_deg` | Ends of its travel |
-| `director.search_deg` | Where it points to show one half of the court |
+| `director.half_court_deg` | How far it has to turn from the middle to show one half of the court. 30 fits a 75 degree lens 6 m behind the sideline, 35 a 60 degree lens |
 
 ## Results
 
-40 simulated games of 2 minutes that no setting was tuned on (`python -m streamcam.sim`). Camera 6 m behind the
-sideline, 2.6 m up, 60 degree lens, 10 pictures a second looked at, two spare balls, 14 spectators:
+40 simulated games of 2 minutes that no setting was tuned on (`python -m streamcam.sim --first 2000`). Camera 6 m
+behind the sideline, 2.6 m up, 75 degree lens, 10 pictures a second looked at, two spare balls, 14 spectators.
+"First version" followed the players all the time:
 
-| | Never turns | Simply chases the ball | This |
-|---|---|---|---|
-| Ball in the picture | 39% | 77% | **96%** |
-| Longest time without the ball, mean per game | 11.9 s | 16.6 s | **2.3 s** |
-| Players in the picture | 45% | 71% | **89%** |
-| Changes of direction per minute | 0 | 20 | 17 |
+| | Never turns | Simply chases the ball | First version | This |
+|---|---|---|---|---|
+| Turns per minute | 0 | 28 | 18 | **5** |
+| Camera stands still | 100% | 58% | 52% | **82%** |
+| Degrees turned per minute | 0 | 363 | 453 | **235** |
+| Ball in the picture | 55% | 80% | **99%** | 96% |
+| Longest time without the ball, mean per game | 7.7 s | 15.6 s | **0.8 s** | 2.0 s |
 
-The worst of the 40 games had the ball in the picture 90% of the time.
+A steadier picture costs 3% of the time with the ball. The worst of the 40 games had it in the picture 91% of the time.
 
-What it is sensitive to, ball in the picture:
+What it is sensitive to, ball in the picture and turns per minute:
 
-| Change | |
-|---|---|
-| 75 degree lens | 98% |
-| Camera only 3 m behind the sideline | 87% |
-| 5 pictures a second instead of 10, results 0.22 s late | 85% |
-| Ball found 40% less often | 92% |
-| Motor turns 10% less than told, no encoder | 92% |
-| Motor of 30 deg/s instead of 60 | 94% |
-| 40 spectators | 95% |
+| Change | Ball | Turns |
+|---|---|---|
+| 60 degree lens (`half_court_deg: 35`) | 92% | 9 |
+| Camera only 3 m behind the sideline | 87% | 7 |
+| 5 pictures a second instead of 10, results 0.22 s late | 90% | 5 |
+| Ball found 40% less often | 94% | 4 |
+| Motor turns 10% less than told, no encoder | 95% | 6 |
+| Motor of 30 deg/s instead of 60 | 95% | 5 |
+| 40 spectators | 96% | 5 |
 
-Rendered games, 30 s each, networks on the pictures and the camera turning by their results: ball in the picture
-94.8 to 99.6% in six games (mean 97.5%) with the retrained network of PR #24. With the network on the
-`rebound-tracking` branch: 93.3 and 96.7% in two of the same games, against 95.9 and 94.8%. The networks were partly trained on pictures
-from the same renderer, so real video will be harder. The players' movements are made up as well.
+Rendered games, networks on the pictures and the camera turning by their results, with the retrained network of
+PR #24: six games of 24 to 30 s, ball in the picture 91 to 100% (mean 97%), camera still 79% of the time against 38%
+for the first version (which had a 60 degree lens). The networks were partly trained on pictures from the same
+renderer, so real video will be harder. The players' movements are made up as well.
 
 Time per picture on one core of a cloud server: ball 26 ms (80 ms when it searches everywhere, one picture in ten), people
 85 ms (every third picture), so about 60 ms on average. A Raspberry Pi has not been measured and is probably too
@@ -91,5 +98,5 @@ slow for 10 a second.
 - Without an encoder the known direction drifts if the motor doesn't turn exactly as told. A stepper that
   doesn't lose steps is fine; for a DC motor pass the encoder's reading to `StreamCamera.control`.
 - Someone dribbling a second ball next to the court can take the camera with them.
-- Fast breaks are where it still loses the ball for a second or two.
+- Fast breaks are where it loses the ball, for 2 s on average. Steals near half court are the hardest.
 - `view.delay_s` and `motor.delay_s` are guesses.

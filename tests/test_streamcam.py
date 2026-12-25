@@ -91,14 +91,25 @@ def drive(director, ball, seconds, pan=0.0):
     return np.array(out)
 
 
-def test_stands_still_for_a_small_move_and_turns_once_for_a_big_one():
+def test_holds_the_view_of_a_half_whatever_the_ball_does_there():
     c = Config()
-    assert not drive(Director(c.director, c.motor, 30), At(6.0), 3)[:, 1].any()
-    run = drive(Director(c.director, c.motor, 30), At(25.0), 6)
-    assert run[-1, 0] == pytest.approx(25, abs=4) and run[-1, 1] == 0
-    assert run[:, 1].min() >= 0 and run[:, 0].max() < 26        # one go, no overshoot
-    assert abs(np.diff(run[:, 1])).max() * 30 <= c.motor.max_accel_dps2 + 1e-6
-    assert run[:, 1].max() <= c.motor.max_speed_dps
+    d, pan, home = Director(c.director, c.motor, 37.5), 0.0, c.director.half_court_deg
+    pans, turning = [], []
+    for i in range(30 * 20):
+        t = i / 30
+        # the ball goes from side to side for 10 s, then play moves to the other half
+        d.players, d._t_players = max(35 - 25 * max(t - 10, 0), -40), t
+        az = d.players + (18 * math.sin(2 * t) if t < 10 else 0)
+        cmd = d.update(t, pan, At(az, seen=t))
+        pan += cmd.speed_dps / 30
+        pans.append(pan)
+        turning.append(cmd.turning)
+    assert pans[120] == pytest.approx(home, abs=5)
+    assert np.ptp(pans[120:290]) == 0
+    assert pans[-1] == pytest.approx(-home, abs=5)
+    assert sum(b and not a for a, b in zip(turning[120:], turning[121:])) == 1     # one turn
+    assert max(np.diff(pans[300:])) < 0.01                                          # never back
+    assert abs(np.diff(pans, 2)).max() * 900 <= c.motor.max_accel_dps2 + 1e-6
 
 
 def test_stays_inside_its_travel():
@@ -120,6 +131,12 @@ def test_stops_when_no_pictures_come():
         speeds.append(cam.control(t).speed_dps)
     assert max(speeds) > 5
     assert speeds[-1] == 0
+
+
+def test_goes_to_a_half_that_is_not_far():
+    c = Config()
+    c.motor.min_deg, c.motor.max_deg = -17.5, 17.5
+    assert drive(Director(c.director, c.motor, 37.5), At(20.0), 5)[-1, 0] > 13
 
 
 def test_looks_at_both_ends_then_waits_in_the_middle():
@@ -175,7 +192,7 @@ def test_try_on_a_wide_video(tmp_path):
 
     out = str(tmp_path / "out.mp4")
     cmds = try_on(cfg, src, 120, out, stream=Spot(cfg, detect=False))
-    assert len(cmds) == 120 and cmds[-1].pan_deg > 20
+    assert len(cmds) == 120 and cmds[-1].pan_deg > 18
     assert set(json.loads(line(cmds[-1]))) == {"t", "speed_dps", "turning", "pan_deg", "aim_deg", "why"}
     cap = cv2.VideoCapture(out)
     assert cap.get(cv2.CAP_PROP_FRAME_COUNT) == 120
