@@ -278,6 +278,11 @@ class Navigator:
                 v = min(v, math.sqrt(2 * self.cfg.robot.a_max * room))
         return min(v, self._careful(t, nose[0], h, pose[2]))
 
+    def slow(self, t: float, pose: Pose, v: float) -> float:
+        """v, or less if somebody is near. Doesn't look at the map."""
+        h = np.array([math.cos(pose[2]), math.sin(pose[2])])
+        return min(v, self._careful(t, np.array(pose[:2]) + 0.2 * h, h, pose[2]))
+
     def _careful(self, t: float, nose: np.ndarray, h: np.ndarray, heading: float) -> float:
         """
         Speed at which the robot can still stop before it meets anybody near its

@@ -163,7 +163,7 @@ def test_plan_faces_a_ball_coming_past():
 
 def test_plan_respects_court_and_player():
     cfg = Config()
-    assert plan(_rolling(5, 0, 0, 0), (2, 0, 0), 0.0, cfg, player=(5.5, 0.5)) is None
+    assert plan(_rolling(5, 0, 0, 0), (2, 0, 0), 0.0, cfg, player=(5.3, 0.3)) is None
     assert plan(_rolling(6, 0, 2.6, 0), (2, 0, 0), 0.0, cfg).mode == "pursue"
     cfg.nav.boundary = ((-2, -9), (14, -9), (14, 9), (-2, 9))
     # it looks like the ball is beyond the wall: go up to it
@@ -490,6 +490,60 @@ def test_pipeline_looks_round_for_the_thrower_when_it_starts_anywhere():
     out = pipe.step(0.1, _thrower_picture(MOUNT.at((4.6, 3.9, 3.0)), cfg.dock), odo, holding=True)
     assert out["robot"][:2] == pytest.approx((4.6, 3.9), abs=0.08)
     assert out["state"] == "bring" and out["roller"] == 1
+
+
+def _stands_at_a_ball(people=()):
+    """The robot is 0.8 m from a ball that lies against a wall, and its map has the wall 0.3 m too close."""
+    cfg = Config()
+    cfg.nav.boundary, cfg.nav.fixed = [[0, -5], [9, -5], [9, 5], [0, 5]], [[4.0, 1.25, 6.0, 1.25, 0.25]]
+    robot = Fetcher(cfg)
+    ball, x, y, v, way = np.array([5.0, 1.15]), 5.0, 0.35, 0.0, np.pi / 2
+    went = []
+    for k in range(400):
+        t = k / 50
+        robot.tracker.x, robot.tracker.n = np.array([*ball, R, 0, 0, 0]), 99
+        robot.tracker.t = robot.tracker.t_seen = t
+        robot.tracker.loose = True
+        robot.nav._views = [(t, way)] * 5
+        robot.nav.people = [Person(np.array(p, float), np.zeros(2), t, 0.3) for p in people]
+        if k % 5 == 0:
+            robot.think(t, (x, y, way), v)
+        v, _ = robot.command(t, (x, y, way))
+        y += v / 50
+        went.append(y)
+    return ball[1] - np.array(went)
+
+
+def test_creeps_up_to_a_ball_that_the_map_puts_inside_a_bench():
+    apart = _stands_at_a_ball()
+    assert apart.min() < Config().robot.mouth_m - 0.05       # far enough for the ball to be in the funnel
+    assert apart.min() > 0.2                                 # and no further
+    assert apart[-1] > apart.min() + 0.2                     # nothing in the pocket: back, for another look
+
+
+def test_looks_at_the_thrower_when_a_ball_in_view_cannot_be_had():
+    cfg = Config()
+    cfg.dock.at = [2.6, 3.6, 180.0]
+    robot = Rounds(cfg)
+    robot.released(0.0)
+    x, y, way = 9.0, 0.0, 0.0
+    states = []
+    for k in range(1000):
+        t = k / 50
+        robot.tracker.x, robot.tracker.n = np.array([10.0, 0.0, R, 0, 0, 0]), 99
+        robot.tracker.t = robot.tracker.t_seen = t
+        v, w, _ = robot.run(t, (x, y, way), False) if robot.state == "check" else (0.0, 0.0, 0)
+        if robot.state == "fetch":
+            robot.run(t, (x, y, way), False)
+        way += w / 50
+        x, y = x + v * np.cos(way) / 50, y + v * np.sin(way) / 50
+        if robot.state != (states or [None])[-1]:
+            states.append(robot.state)
+            if len(states) == 3:
+                break
+    assert states == ["fetch", "check", "fetch"]
+    assert np.hypot(*(robot.dock_point(2.0) - (x, y))) < 0.5     # in front of the tags
+    assert abs(np.cos(way - np.pi) - 1) < 0.1                    # and facing them
 
 
 def test_ball_and_people_move_along_when_the_pose_is_corrected():

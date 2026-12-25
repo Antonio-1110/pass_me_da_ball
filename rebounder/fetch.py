@@ -15,6 +15,7 @@ app both run this class.
 
 from __future__ import annotations
 
+import math
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -31,6 +32,8 @@ Pose = Tuple[float, float, float]
 
 
 class Fetcher:
+    CREEP_S, BACK_S = 4.0, 1.2       # at most this long towards a ball it got stuck in front of, then back
+
     def __init__(self, cfg: Config, predictive: bool = True):
         """predictive=False waits until the ball is below 1 m/s, for comparison."""
         self.cfg, self.predictive = cfg, predictive
@@ -45,6 +48,9 @@ class Fetcher:
         self.path: Optional[np.ndarray] = None   # predicted from the last think() on
         self._ball: Optional[np.ndarray] = None  # state now, moved on between thinks
         self._t = self._speed = 0.0
+        self._stood = 0.0            # last time it wasn't standing right in front of a ball that lies still
+        self.tries = 0               # how often it crept up to this ball
+        self._until = -1.0           # creeping up to such a ball, and back, until then
         self._released: Optional[float] = None
         self._seen = False           # loose ball seen: what is up in the air after that is something else
 
@@ -103,7 +109,31 @@ class Fetcher:
         ball = self._ball
         near = ball is not None and np.hypot(*(ball[:2] - pose[:2])) < self.cfg.robot.mouth_m + 0.6
         most = self.cfg.robot.a_side / max(abs(self._speed), 0.1)
-        return self.nav.limit(t, pose, v, near), float(np.clip(w, -most, most))
+        v, w = self.nav.limit(t, pose, v, near), float(np.clip(w, -most, most))
+        if t < self._until or not (near and np.hypot(*ball[3:5]) < 0.3 and abs(v) < 0.05 and abs(w) < 0.3 and abs(self._speed) < 0.1):
+            self._stood = t
+        if t - self._stood > 0.7:
+            self._until, self._stood, self.tries = t + self.CREEP_S + self.BACK_S, t, self.tries + 1
+        return self._creep(t, pose) if t < self._until else (v, w)
+
+    def _creep(self, t: float, pose: Pose) -> Tuple[float, float]:
+        """
+        It stands right in front of a ball that lies still, because by the map there is a wall or a bench. The
+        map may be 0.3 m off, but the ball is in view, and up to the ball the floor is free: go and get it, slowly.
+        If that fails, step back to see the ball again.
+        """
+        ball, rc = self._ball, self.cfg.robot
+        if self._until - t < self.BACK_S:
+            return -0.4, 0.0
+        rel = None if ball is None else ball[:2] - pose[:2]
+        if rel is None or self.plan is None or np.hypot(*ball[3:5]) > 0.3 or np.hypot(*rel) < rc.pocket_m - 0.1:
+            self._until = min(self._until, t + self.BACK_S)
+            return 0.0, 0.0
+        err = math.remainder(math.atan2(rel[1], rel[0]) - pose[2], 2 * math.pi)
+        h = np.array([math.cos(pose[2]), math.sin(pose[2])])
+        inside = self.nav.area.inside(pose[:2] + 0.1 * h)[0]     # the axle never leaves the boundary
+        v = self.nav.slow(t, pose, self.cfg.planner.creep_mps) if abs(err) < 0.15 and inside else 0.0
+        return v, float(np.clip(5 * err, -1.0, 1.0))
 
     def _command(self, t: float, pose: Pose) -> Tuple[float, float]:
         if self._ball is not None:

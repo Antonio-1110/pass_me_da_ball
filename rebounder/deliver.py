@@ -12,7 +12,8 @@ backwards and brakes. The ball rolls the last half metre by itself.
     released(t)                  as in fetch.py, and so are see() and think()
     run(t, pose, holding)        about 50 times a second: wheel command and roller
 
-States: wait, fetch, bring, back (missed the line: reverse and try again),
+States: wait, fetch, check (can't get at the ball: look at the thrower's tags to
+be sure of the position), bring, back (missed the line: reverse and try again),
 drop, home.
 """
 
@@ -41,11 +42,14 @@ class Rounds(Fetcher):
         self._gone = None            # since when the pocket has been empty on the way
         self._way_clear = -math.inf  # when nobody was between the robot and the opening
         self._out = -math.inf        # when the last shot was released
+        self._idle = 0.0             # last time it wasn't standing about with a ball to fetch
+        self._checked = False        # looked at the tags because a ball couldn't be had
         self._shot = False           # a shot came while there was still a ball on board
 
     def released(self, t: float) -> None:
         super().released(t)
         self._out = t
+        self._checked = False
         if self.state in ("wait", "home"):
             self._go("fetch", t)
         else:
@@ -55,7 +59,7 @@ class Rounds(Fetcher):
         self.state, self._since = state, t
 
     def think(self, t, pose, speed, player=None) -> None:
-        if self.state in ("fetch", "home"):
+        if self.state in ("fetch", "home", "wait"):
             super().think(t, pose, speed, player)
         else:
             self.plan = self.path = self._ball = None
@@ -66,10 +70,18 @@ class Rounds(Fetcher):
         Wheel command (v m/s, w rad/s) and roller: 1 in, -1 out, 0 off.
         holding: the beam across the pocket is broken.
         """
-        if holding and self.state in ("wait", "fetch", "home"):
+        if holding and self.state in ("wait", "fetch", "check", "home"):
             self.done()
             self._go("bring", t)
-        if self.state == "home" and self._missed(t):
+        if self.state != "fetch" or not self.tracker.ready or abs(self._speed) > 0.1:
+            self._idle = t
+        if self.state == "fetch" and not self._checked and t > self._until \
+                and (self.tries >= 3 or t - self._idle > 5.0):
+            # The ball is there and can't be had, so the robot may not be where it thinks:
+            # have a look at the tags on the thrower, then try again.
+            self._checked = True
+            self._go("check", t)
+        if self.state in ("home", "wait") and self._missed(t):
             self._go("fetch", t)
         if self.state == "fetch" and self._dropped > self._out and not self.tracker.ready \
                 and t - self._since > 10.0:  # no ball there after all
@@ -151,6 +163,18 @@ class Rounds(Fetcher):
     def _drop(self, t: float, pose: Pose):
         return 0.0, 0.0, -1
 
+    def _check(self, t: float, pose: Pose):
+        goal = self.dock_point(2.0)
+        err = _wrap(math.atan2(self._at[1] - pose[1], self._at[0] - pose[0]) - pose[2])
+        if np.linalg.norm(goal - pose[:2]) < 0.4 and abs(err) < 0.2 or t - self._since > 25.0:
+            self.tries = 0
+            self._go("fetch", t)
+            return 0.0, 0.0, 1
+        if np.linalg.norm(goal - pose[:2]) < 0.4:
+            return 0.0, self._turn(3 * err), 1
+        turn = self._to(t, pose, goal)
+        return self.cfg.robot.v_max * max(0.0, math.cos(turn)) ** 3, self._turn(4 * turn), 1
+
     def _home(self, t: float, pose: Pose):
         rc = self.cfg.robot
         d = np.array(rc.home) - pose[:2]
@@ -178,10 +202,10 @@ class Rounds(Fetcher):
 
     def _missed(self, t: float) -> bool:
         """A ball lies about next to the thrower after the drop: it didn't go in."""
-        if self._ball is None or not 1.0 < t - self._dropped < 6.0 or t - self.tracker.t > 0.2:
+        if self._ball is None or not 1.0 < t - self._dropped < 8.0 or t - self.tracker.t > 0.2:
             return False
         ahead, left, _ = self.from_dock((*self._ball[:2], 0.0))
-        return self._ball[2] < 0.5 and np.linalg.norm(self._ball[3:5]) < 1.0 and (ahead > 0.1 or abs(left) > 0.5)
+        return self._ball[2] < 0.5 and np.linalg.norm(self._ball[3:5]) < 2.5 and (ahead > 0.1 or abs(left) > 0.5)
 
     def dock_point(self, ahead: float) -> np.ndarray:
         """The point on the dock's axis this far in front of the opening."""

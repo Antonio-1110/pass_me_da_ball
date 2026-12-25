@@ -61,7 +61,7 @@ can't see. It then turns, steps back or drives, whichever shows the most of what
 time it takes. If it never saw the ball at all, it starts looking 4 s after the shot, from the hoop
 outwards into the court.
 
-It will not collect a ball within 1.5 m of the player if it is told where the
+It will not collect a ball within 0.6 m of the player if it is told where the
 player is (`player=`). `app.py` does not pass that yet.
 
 ## Setting the boundary
@@ -299,16 +299,33 @@ help in between. SLAM would only add something where there are no lines and the 
 One tag is not enough: from 3 m a small flat tag fits two mirrored positions, and in one round the robot moved itself 2.9 m
 that way. With two tags 60 cm apart that did not happen again.
 
-140 simulated rounds, two people walking about, no court lines, only the tags:
+200 simulated rounds that nothing was tuned on, two people walking about, no court lines, only the tags:
 
 | | |
 |---|---|
-| Ball back in the thrower | 125 |
-| Ball went to the player | 6 |
-| Player stood still in front of the thrower; the robot waited until the 90 s were over | 5 |
-| Never fetched: ball beside a bench, near the player, in the corner by the wall | 3 |
-| Out of time (fetched after 81 s) | 1 |
-| Median time: fetch / back / to its place | 9 / 11 / 1 s, 22 s in all |
+| Ball back in the thrower | 182 |
+| Ball rolled into the thrower by itself; the robot went on searching, because nothing told it | 1 |
+| Player stood still in front of the thrower; the robot waited until the 90 s were over | 10 |
+| Ball went to the player | 5 |
+| Ball in the gap behind a bench, where the robot doesn't fit | 2 |
+| Median time: fetch / back / to its place | 10 / 11 / 1 s, 23 s in all |
+
+### Why not every ball comes back
+
+No miss was a ball out of bounds, but the simulated court has walls on its boundary, so a ball can't leave it. On an open
+court the robot leaves a ball that rolls past the boundary, on purpose. What was wrong before (176 of the same 200 rounds came back):
+
+- **The robot stood in front of a ball it could reach**, beside a wall, a bench or the thrower, because its map is a few cm
+  off and said there was no room. It now creeps up to a ball it sees at 0.25 m/s, whatever the map says about things standing
+  there. It still slows for people and never crosses the boundary.
+- **It misjudged where it was**, by 0.4 to 1.2 m, and took a ball near the edge for one outside. If it can't get a ball it
+  sees, it now drives to the thrower, corrects its position with the tags and tries again. With the position shifted by 1.2 m
+  on purpose, 124 of 129 balls came back. The detour takes 15 to 30 s.
+- **It kept 1.5 m away from balls near the player.** That is now 0.6 m. People were hit in 5 of 200 rounds against 4 before,
+  too few to tell apart.
+
+What is left needs a change to the setup: benches right against the wall, the thrower where nobody shoots
+from, and a signal from the thrower when a ball goes in.
 
 - With nobody around, the way back takes 8 s on average (10 s before it learned to slow down for the turn into the axis).
 - A robot that does 3 m/s and 2.5 m/s² instead of 2 and 1.5 would need 14 s per round instead of 17, with nobody around.
@@ -317,8 +334,8 @@ that way. With two tags 60 cm apart that did not happen again.
   position from that one picture is 2 to 3 cm off (median). At 2 to 4 m it is 14 cm off, further away they are often missed.
   While the robot turns at 2 rad/s, they are found in 22 of 36 pictures within 4 m, against 72 of 72 without turning.
 - 12 whole rounds where every camera frame is a rendered picture, 6 of them with the thrower up to 10 cm and 4° off
-  the place in the config: 9 came back. In 2 the robot never found the ball in a dark hall, in 1 the player
-  stood in front of the thrower.
+  the place in the config: 9 came back, before the changes above. Of the other 3, one ball lay
+  behind a bench and one round had the player standing in front of the thrower.
 - With the thrower off its place like that in the simulator, the robot brushed it in 2 of 80 rounds. It now keeps
   8 cm more clear of it: 0 of 80, in the same time. The drop lands either way, because the tags move with the thrower.
 - The robot does not learn whether the ball went in unless it sees it. The thrower should tell it.

@@ -82,7 +82,8 @@ class RobotConfig:
 class PlannerConfig:
     horizon_s: float = 8.0
     dt: float = 0.04
-    player_keepout_m: float = 1.5    # never collect a ball this close to the player
+    player_keepout_m: float = 0.6    # never collect a ball this close to the player
+    creep_mps: float = 0.25          # up to a ball that lies against something
     unseen_s: float = 4.0            # after a shot is released: still no ball in sight, go looking
 
 
