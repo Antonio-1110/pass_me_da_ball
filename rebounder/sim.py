@@ -50,6 +50,12 @@ class RealBall:
         self.roll = rng.uniform(0.10, 0.35)
         self.made = False
         self.rolling = False
+        self.entering = False        # came to the thrower's opening from the front
+
+    def kick(self, v) -> None:
+        """Off along the floor."""
+        self.v, self.w = np.array([*v, 0.0]), np.zeros(3)
+        self.p[2], self.rolling = self.r, True
 
     def _hit(self, n: np.ndarray, e: float) -> None:
         vn = float(self.v @ n)
@@ -105,9 +111,19 @@ class RealBall:
 
 
 def random_shot(cfg: Config, rng: np.random.Generator) -> Tuple[RealBall, np.ndarray]:
-    """A shot from 4 to 7.2 m with backspin and human aiming errors, and the shooter's position."""
-    d, side = rng.uniform(4.0, 7.2), math.radians(rng.uniform(-75, 75))
-    foot = np.array([RIM[0] + d * math.cos(side), d * math.sin(side)])
+    """
+    A shot from 4 to 7.2 m with backspin and human aiming errors, and the shooter's position.
+    Nobody shoots from the thrower or from the 3 x 2 m in front of its opening.
+    """
+    while True:
+        d, side = rng.uniform(4.0, 7.2), math.radians(rng.uniform(-75, 75))
+        foot = np.array([RIM[0] + d * math.cos(side), d * math.sin(side)])
+        if not cfg.dock.at:
+            break
+        x, y, deg = cfg.dock.at
+        h = np.array([math.cos(math.radians(deg)), math.sin(math.radians(deg))])
+        if not -3.0 < (foot - [x, y]) @ h < 2.0 or abs((foot - [x, y]) @ [-h[1], h[0]]) > 1.0:
+            break
     aim = np.array([RIM[0], 0.0]) - foot
     ang = math.radians(rng.normal(50, 2.5))
     speed, _ = solve_speed(d, RIM[2] - 2.1, math.degrees(ang), cfg.ball)
@@ -249,6 +265,7 @@ class SimCamera:
 @dataclass
 class Result:
     outcome: str = "missed"          # collected | player (has it, or it is next to them) | left | missed
+                                     # rounds: returned | rolled in (by itself) | missed
     made: bool = False
     t_loose: float = 0.0             # when the ball came off the hoop (truth)
     t_done: float = float("nan")
@@ -258,6 +275,7 @@ class Result:
     touches: int = 0                 # drove into a person
     t_back: float = float("nan")     # the thrower has the ball
     t_home: float = float("nan")     # and the robot is back in place
+    kicks: int = 0                   # times the shooter kicked the ball away
     drops: int = 0                   # times it let go of a ball
     errors: list = field(default_factory=list)      # (horizon s, metres)
     log: list = field(default_factory=list)
@@ -266,13 +284,16 @@ class Result:
 def _in_opening(ball: RealBall, dock):
     """(how far in, how far left of the middle, way in, left) if the ball is in the dock's flared opening."""
     if not dock.at or ball.p[2] > 0.3:
+        ball.entering = False
         return None
     x, y, deg = dock.at
     h = np.array([math.cos(math.radians(deg)), math.sin(math.radians(deg))])
     n = np.array([-h[1], h[0]])
     d = ball.p[:2] - [x, y]
     a, left = float(d @ h), float(d @ n)
-    return (a, left, h, n) if -ball.r < a < 0.5 and abs(left) < dock.opening_m else None
+    inside = -ball.r < a < 0.5 and abs(left) < dock.opening_m
+    ball.entering = inside and (ball.entering or a < 0.05)       # not from above or through the side
+    return (a, left, h, n) if ball.entering else None
 
 
 def _into_dock(ball: RealBall, dock) -> bool:
@@ -306,7 +327,9 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
     fix(t, pose, vel, odometry), that may correct the odometry first.
     rounds=True goes on after the pickup until the ball is in the thrower and
     the robot back in place ("returned"). It needs cfg.dock.at. The position is
-    then corrected with the tags on the thrower, not with court lines.
+    then corrected with the tags on the thrower, not with court lines. The
+    shooter kicks away a ball that comes to their feet, and a ball that rolls
+    into the thrower by itself ends the round.
     """
     cfg = cfg or Config()
     if walls:
@@ -337,7 +360,8 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
     faces: deque = deque()
     res = Result()
     forecasts: list = []
-    next_ctl = next_plan = next_people = 0.0
+    next_ctl = next_plan = next_people = next_kick = 0.0
+    kicks = np.random.default_rng([seed, 4])
     t, dt, bump_at, frames = 0.0, RealBall.DT, -1.0, 0
 
     while t < t_max:
@@ -426,6 +450,9 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
                 ball.v = np.array([*(out + rng.normal(0, 0.05) * np.array([-s, c])), 0.0])
             if _into_dock(ball, dock):
                 res.t_back = t
+                if not res.drops:
+                    res.outcome = "rolled in"
+                    break
                 ball.p[:] = (0, 0, -50)
                 continue
 
@@ -456,8 +483,13 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
         gap = np.linalg.norm(ball.p[:2] - player)
         if ball.p[2] < 0.3 and (gap < 0.4 or gap < cfg.planner.player_keepout_m
                                 and np.linalg.norm(ball.v) < 0.05):
-            res.outcome, res.t_done = "player", t
-            break
+            if not rounds:
+                res.outcome, res.t_done = "player", t
+                break
+            if t > next_kick:
+                next_kick, res.kicks = t + 1.0, res.kicks + 1
+                way = math.atan2(*(ball.p[:2] - player)[::-1]) + kicks.normal(0, math.radians(40))
+                ball.kick(kicks.uniform(1.5, 3.5) * np.array([math.cos(way), math.sin(way)]))
         if walls:
             for i, (lo, hi) in enumerate(WALLS):
                 if (ball.p[i] < lo + ball.r and ball.v[i] < 0) or (ball.p[i] > hi - ball.r and ball.v[i] > 0):

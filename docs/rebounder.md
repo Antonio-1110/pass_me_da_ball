@@ -299,21 +299,24 @@ help in between. SLAM would only add something where there are no lines and the 
 One tag is not enough: from 3 m a small flat tag fits two mirrored positions, and in one round the robot moved itself 2.9 m
 that way. With two tags 60 cm apart that did not happen again.
 
-200 simulated rounds that nothing was tuned on, two people walking about, no court lines, only the tags:
+400 simulated rounds, two people walking about, no court lines, only the tags. The shooter doesn't stand on the 3 x 2 m in
+front of the thrower, and kicks a ball that comes to their feet away, in a random direction at 1.5 to 3.5 m/s:
 
 | | |
 |---|---|
-| Ball back in the thrower | 182 |
-| Ball rolled into the thrower by itself; the robot went on searching, because nothing told it | 1 |
-| Player stood still in front of the thrower; the robot waited until the 90 s were over | 10 |
-| Ball went to the player | 5 |
-| Ball in the gap behind a bench, where the robot doesn't fit | 2 |
+| Ball back in the thrower | 396 |
+| Ball in the gap behind a bench, where the robot doesn't fit | 4 |
+| Kicked away by the shooter, all of them brought back | 11 |
+| Rounds in which the robot drove into a person / a bench or the stand | 13 / 7 |
 | Median time: fetch / back / to its place | 10 / 11 / 1 s, 23 s in all |
+
+With the benches right against the wall, 200 of 200 came back. All this is with a simulated camera and robot: the ball is
+seen in 92% of the frames, the pickup always works, and nothing breaks down.
 
 ### Why not every ball comes back
 
 No miss was a ball out of bounds, but the simulated court has walls on its boundary, so a ball can't leave it. On an open
-court the robot leaves a ball that rolls past the boundary, on purpose. What was wrong before (176 of the same 200 rounds came back):
+court the robot leaves a ball that rolls past the boundary, on purpose. What was wrong before:
 
 - **The robot stood in front of a ball it could reach**, beside a wall, a bench or the thrower, because its map is a few cm
   off and said there was no room. It now creeps up to a ball it sees at 0.25 m/s, whatever the map says about things standing
@@ -321,11 +324,14 @@ court the robot leaves a ball that rolls past the boundary, on purpose. What was
 - **It misjudged where it was**, by 0.4 to 1.2 m, and took a ball near the edge for one outside. If it can't get a ball it
   sees, it now drives to the thrower, corrects its position with the tags and tries again. With the position shifted by 1.2 m
   on purpose, 124 of 129 balls came back. The detour takes 15 to 30 s.
-- **It kept 1.5 m away from balls near the player.** That is now 0.6 m. People were hit in 5 of 200 rounds against 4 before,
-  too few to tell apart.
+- **It kept 1.5 m away from balls near the player.** That is now 0.6 m. It drove into a person in 9 of 200 rounds against 8
+  before, too few to tell apart.
 
-What is left needs a change to the setup: benches right against the wall, the thrower where nobody shoots
-from, and a signal from the thrower when a ball goes in.
+These three took it from 176 to 182 of 200 rounds. In that test the shooter could stand right in front of the thrower (10 rounds
+lost: the robot waits, and still does) and kept a ball that came to them (5 rounds). One more ball
+dropped into the thrower through its top, a mistake in the simulator that is fixed.
+
+What the setup has to provide: benches right against the wall, and the thrower where nobody stands in front of it.
 
 - With nobody around, the way back takes 8 s on average (10 s before it learned to slow down for the turn into the axis).
 - A robot that does 3 m/s and 2.5 m/s² instead of 2 and 1.5 would need 14 s per round instead of 17, with nobody around.

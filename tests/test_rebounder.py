@@ -21,7 +21,7 @@ from rebounder.nav import Area, Navigator, Person, Scene
 from rebounder.odometry import Odometry
 from rebounder.detector import BallDetector, BallNet, ObstacleNet
 from rebounder.search import Search
-from rebounder.sim import RealBall, run_shot
+from rebounder.sim import RealBall, _into_dock, random_shot, run_shot
 from rebounder.tracker import BallTracker, Detection
 
 R = 0.12
@@ -459,6 +459,28 @@ def test_whole_round_brings_the_ball_back(seed):
     r = run_shot(seed, cfg=_with_thrower(), walls=True, rounds=True, t_max=60)
     assert r.outcome == "returned" and r.drops == 1
     assert r.t_back - r.t_done < 20
+
+
+def test_simulated_ball_gets_into_the_thrower_only_from_the_front():
+    dock = _with_thrower().dock                                  # opening at x 2.6, the way in is -x
+    for start, v, gets_in in (((3.2, 3.6, R), (-1.5, 0, 0), True), ((2.3, 3.6, 0.8), (-0.3, 0, -1.0), False),
+                              ((2.2, 4.2, R), (-0.3, -1.0, 0), False)):
+        ball = RealBall(Config(), start, v, (0, 0, 0), np.random.default_rng(0))
+        ball.rolling = start[2] == R
+        went_in = False
+        for _ in range(500):
+            ball.step()
+            went_in = went_in or _into_dock(ball, dock)
+        assert went_in == gets_in
+
+
+def test_simulated_shooter_stays_out_of_the_way_and_kicks_the_ball_on():
+    cfg = _with_thrower()
+    for seed in range(300):
+        x, y = random_shot(cfg, np.random.default_rng([seed, 1]))[1]
+        assert not (0.6 < x < 5.6 and abs(y - 3.6) < 1.0)
+    r = run_shot(453, cfg=cfg, walls=True, rounds=True)          # comes back to the shooter's feet
+    assert r.kicks and r.outcome == "returned"
 
 
 def test_waits_for_somebody_at_the_opening_and_tries_again_when_the_ball_stays():
