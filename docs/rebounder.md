@@ -101,6 +101,27 @@ walk on for the first 3 s, or to have stopped anywhere on the way.
   people from any camera (`Navigator.see`), but `app.py` reads one. On the Pi, two more would cost time that is not measured.
 - Not repeated on rendered pictures.
 
+**How wide the view has to be.** Without the ball, 5.3 hours of driving among people who often head for the robot:
+
+| | Contacts | Mean speed |
+|---|---|---|
+| 102° view, as now | 31 | 0.86 m/s |
+| ... top speed 0.8 m/s instead of 2 | 37 | 0.52 m/s |
+| ... brakes twice as hard | 28 | 0.99 m/s |
+| ... looks for people 10 times a second instead of 5 | 26 | 0.85 m/s |
+| ... creeps while somebody could be just out of view | 14 | 0.52 m/s |
+| 122° | 11 | 0.83 m/s |
+| 162° | 4 | 0.84 m/s |
+| 182° | 0 | 0.90 m/s |
+
+In 400 whole rounds with the ball and two people walking about, the robot drove into somebody in 7. Creeping didn't
+help there (also 7) and took 8 s longer per round, so it is not in the code. With a 182° view it was 4, all while reversing.
+It now reverses at 0.3 instead of 0.5 m/s, and not at all when somebody was last seen close behind. With both, 0 of 400
+at over 0.3 m/s and 4 slower touches while reversing, in the same time per round. With today's 102° and the new reversing it was 9,
+no real difference to 7. So what is left needs a wider view, not other software. The wide views were simulated as two
+more cameras for people only, turned 10, 30 or 40° to each side; a fisheye lens and what the network finds in its picture are not tested.
+The simulated people never look where they walk and never step aside.
+
 **This is not a safety system.** The camera sees no floor nearer than 0.9 m, nothing to the side
 or behind, and the network misses people. Benches and posts that are not on the map are not seen at
 all. The real robot also needs a bumper switch that cuts the motors, and an emergency stop.

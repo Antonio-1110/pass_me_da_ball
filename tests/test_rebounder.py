@@ -514,6 +514,15 @@ def test_pipeline_looks_round_for_the_thrower_when_it_starts_anywhere():
     assert out["state"] == "bring" and out["roller"] == 1
 
 
+def test_reverses_slowly_and_not_into_somebody_it_saw_behind():
+    nav, pose = Navigator(Config()), (5.0, 0.0, 0.0)
+    assert nav.limit(1.0, pose, -0.5) == -Config().nav.back_mps
+    nav.people = [Person(np.array([3.0, 0.0]), np.array([1.2, 0.0]), 0.0, 0.3)]      # was coming closer
+    assert nav.limit(1.0, pose, -0.5) == 0.0
+    nav.people = [Person(np.array([6.0, 0.0]), np.zeros(2), 1.0, 0.3)]               # in front
+    assert nav.limit(1.0, pose, -0.5) < 0.0
+
+
 def _stands_at_a_ball(people=()):
     """The robot is 0.8 m from a ball that lies against a wall, and its map has the wall 0.3 m too close."""
     cfg = Config()

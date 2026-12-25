@@ -156,7 +156,7 @@ class Rounds(Fetcher):
         return t - self._way_clear > self.cfg.dock.patience_s
 
     def _back(self, t: float, pose: Pose):
-        if self.from_dock(pose)[0] > self.cfg.dock.release_m + 0.6 or t - self._since > 4.0:
+        if self.from_dock(pose)[0] > self.cfg.dock.release_m + 0.6 or t - self._since > 6.0:
             self._go("bring", t)
         return -0.5, 0.0, 1
 

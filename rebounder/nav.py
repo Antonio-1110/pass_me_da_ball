@@ -262,7 +262,7 @@ class Navigator:
     def limit(self, t: float, pose: Pose, v: float, pickup: bool = False) -> float:
         """Slow down in time for whatever is ahead. pickup: the ball is right in front."""
         if v <= 0:
-            return v
+            return -min(-v, self._backwards(t, pose))
         h = np.array([math.cos(pose[2]), math.sin(pose[2])])
         s = np.arange(0, 1.8, 0.05)
         axle = np.array(pose[:2]) + s[:, None] * h
@@ -282,6 +282,15 @@ class Navigator:
         """v, or less if somebody is near. Doesn't look at the map."""
         h = np.array([math.cos(pose[2]), math.sin(pose[2])])
         return min(v, self._careful(t, np.array(pose[:2]) + 0.2 * h, h, pose[2]))
+
+    def _backwards(self, t: float, pose: Pose) -> float:
+        """Slowly, and not at all if somebody was last seen close behind or on their way there."""
+        h = np.array([math.cos(pose[2]), math.sin(pose[2])])
+        for q in self.people:
+            to = _to_line(np.array(pose[:2]), q.p, q.p + q.v * min(t - q.t, self.c.walk_s)) - pose[:2]
+            if to @ h < 0 and np.linalg.norm(to) < q.r + 0.4 + self.c.person_margin:
+                return 0.0
+        return self.c.back_mps
 
     def _careful(self, t: float, nose: np.ndarray, h: np.ndarray, heading: float) -> float:
         """

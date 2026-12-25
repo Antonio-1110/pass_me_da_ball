@@ -32,7 +32,7 @@ Pose = Tuple[float, float, float]
 
 
 class Fetcher:
-    CREEP_S, BACK_S = 4.0, 1.2       # at most this long towards a ball it got stuck in front of, then back
+    CREEP_S, BACK_S = 4.0, 1.6       # at most this long towards a ball it got stuck in front of, then back
 
     def __init__(self, cfg: Config, predictive: bool = True):
         """predictive=False waits until the ball is below 1 m/s, for comparison."""
@@ -124,7 +124,7 @@ class Fetcher:
         """
         ball, rc = self._ball, self.cfg.robot
         if self._until - t < self.BACK_S:
-            return -0.4, 0.0
+            return self.nav.limit(t, pose, -0.4), 0.0
         rel = None if ball is None else ball[:2] - pose[:2]
         if rel is None or self.plan is None or np.hypot(*ball[3:5]) > 0.3 or np.hypot(*rel) < rc.pocket_m - 0.1:
             self._until = min(self._until, t + self.BACK_S)

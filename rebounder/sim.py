@@ -144,6 +144,8 @@ BENCHES = [(5.0, y, 8.0, y, 0.25) for y in (-8.6, 8.6)]
 class Clutter:
     """The hoop's stand, two benches, the shooter, and two people who wander about and do not look."""
 
+    WALKERS = 2
+
     def __init__(self, player: np.ndarray, home, rng: np.random.Generator, dock=None):
         self.dock = dock
         things = STAND + BENCHES + [tuple(f) for f in (dock.fixed() if dock else [])]
@@ -151,22 +153,22 @@ class Clutter:
         self.rng, self.fixed = rng, np.array(
             [(x0 + k * (x1 - x0), y0 + k * (y1 - y0), r) for x0, y0, x1, y1, r in things
              for k in np.linspace(0, 1, 11)])
-        self.people = np.array([player, *rng.uniform((1, -7), (12, 7), (2, 2))])
-        self.goals, self.pace = self.people.copy(), np.array([0.0, *rng.uniform(0.7, 1.5, 2)])
-        self.touching, self.hits, self.touches = np.zeros(len(self.fixed) + 3, bool), 0, 0
+        self.people = np.array([player, *rng.uniform((1, -7), (12, 7), (self.WALKERS, 2))])
+        self.goals, self.pace = self.people.copy(), np.array([0.0, *rng.uniform(0.7, 1.5, self.WALKERS)])
+        self.touching, self.hits, self.touches = np.zeros(len(self.fixed) + len(self.people), bool), 0, 0
 
     def step(self, ball: RealBall, pose, v: float, dt: float) -> None:
-        for i in (1, 2):
+        for i in range(1, len(self.people)):
             d = self.goals[i] - self.people[i]
             far = float(np.linalg.norm(d))
             if far > 0.1:
                 self.people[i] += d / far * self.pace[i] * dt
             elif self.rng.random() < dt / 2:        # stand about for ~2 s, then go elsewhere
                 self.goals[i] = self.rng.uniform((1, -7), (12, 7))
-        xyr = np.vstack([self.fixed, np.column_stack([self.people, np.full(3, 0.3)])])
+        xyr = np.vstack([self.fixed, np.column_stack([self.people, np.full(len(self.people), 0.3)])])
         # ball
         tall = np.array([0.55] * 11 * len(STAND) + [0.5] * 11 * len(BENCHES)
-                        + [1.0] * (len(self.fixed) - 11 * len(STAND + BENCHES)) + [1.7] * 3)
+                        + [1.0] * (len(self.fixed) - 11 * len(STAND + BENCHES)) + [1.7] * len(self.people))
         d = ball.p[:2] - xyr[:, :2]
         gap = np.linalg.norm(d, axis=1)
         for i in np.flatnonzero((gap < xyr[:, 2] + ball.r) & (ball.p[2] < tall)):
