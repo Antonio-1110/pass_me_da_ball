@@ -152,6 +152,7 @@ class DockConfig:
     funnel_m: float = 0.28           # ... this far in
     # What the robot must not drive into: [ahead, left, ahead, left, radius] lines.
     body: list = field(default_factory=lambda: [[0.35, 0.0, 0.85, 0.0, 0.25], [0.9, -0.38, 1.5, -0.38, 0.42]])
+    margin_m: float = 0.08           # keep this much more clear: it may be put down a little off its place
     # AprilTags (36h11) that face a robot driving in: [id, ahead, left, height, size of the black square]
     tags: list = field(default_factory=lambda: [[0, 0.27, -0.30, 0.41, 0.16], [1, 0.27, 0.30, 0.41, 0.16]])
     # Letting go: with the axle this far in front of the opening, no faster than this.
@@ -168,9 +169,9 @@ class DockConfig:
         c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
         return x + ahead * c - left * s, y + ahead * s + left * c
 
-    def fixed(self) -> list:
+    def fixed(self, margin: float = 0.0) -> list:
         """The thrower as obstacles, in court coordinates."""
-        return [[*self.world(a, b), *self.world(c, d), r] for a, b, c, d, r in self.body] if self.at else []
+        return [[*self.world(a, b), *self.world(c, d), r + margin] for a, b, c, d, r in self.body] if self.at else []
 
     def corners(self) -> dict:
         """Tag id -> its corners in court coordinates: top left, then clockwise as seen by the camera."""

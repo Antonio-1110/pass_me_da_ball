@@ -316,6 +316,11 @@ that way. With two tags 60 cm apart that did not happen again.
 - 216 rendered pictures with the tags: up to 2 m away they are found in all 36 where the robot isn't turning, and the
   position from that one picture is 2 to 3 cm off (median). At 2 to 4 m it is 14 cm off, further away they are often missed.
   While the robot turns at 2 rad/s, they are found in 22 of 36 pictures within 4 m, against 72 of 72 without turning.
+- 12 whole rounds where every camera frame is a rendered picture, 6 of them with the thrower up to 10 cm and 4° off
+  the place in the config: 9 came back. In 2 the robot never found the ball in a dark hall, in 1 the player
+  stood in front of the thrower.
+- With the thrower off its place like that in the simulator, the robot brushed it in 2 of 80 rounds. It now keeps
+  8 cm more clear of it: 0 of 80, in the same time. The drop lands either way, because the tags move with the thrower.
 - The robot does not learn whether the ball went in unless it sees it. The thrower should tell it.
 - The opening, the roller's push and how the ball rolls into it are assumptions from the Dec 2026 design.
 
