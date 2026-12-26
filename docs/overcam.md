@@ -74,17 +74,17 @@ qualified to check the anchors. Test it over an empty court.
 
 | | Never moves | Flies along with the ball | `side` | `above` |
 |---|---|---|---|---|
-| Ball in the picture | 52% | 45% | 95% | 90% |
-| Longest time without the ball, mean per game | 8.5 s | 24.3 s | 2.2 s | 2.9 s |
+| Ball in the picture | 52% | 45% | 96% | 90% |
+| Longest time without the ball, mean per game | 8.5 s | 24.3 s | 1.6 s | 3.0 s |
 | Players in the picture | 58% | 42% | 95% | 89% |
-| Camera neither flies nor turns | 98% | 48% | 67% | 42% |
-| Camera does not turn | 98% | 49% | 67% | 65% |
-| Moves per minute | 3.0 | 3.6 | 8.2 | 3.8 |
-| Degrees turned per minute | 25 | 552 | 395 | 803 |
-| Metres flown per minute | 0 | 40 | 15 | 64 |
+| Camera neither flies nor turns | 98% | 48% | 67% | 48% |
+| Camera does not turn | 98% | 49% | 68% | 71% |
+| Moves per minute | 3.0 | 3.6 | 8.1 | 3.2 |
+| Degrees turned per minute | 25 | 552 | 388 | 768 |
+| Metres flown per minute | 0 | 40 | 15 | 60 |
 | Width of the ball in the picture, pixels | 18 | 21 | 19 | 17 |
 | Furthest from the planned path, all games | 7 cm | 13 cm | 8 cm | 13 cm |
-| Lowest pull in a cable, all games | 42 N | 20 N | 31 N | 58 N |
+| Lowest pull in a cable, all games | 42 N | 20 N | 30 N | 60 N |
 | Highest pull in a cable, all games | 253 N | 253 N | 251 N | 219 N |
 
 A camera that never moves still scores 3 moves a minute, from the noise of its sensors. The first two hang beside the court.
@@ -93,34 +93,38 @@ A camera that never moves still scores 3 moves a minute, from the noise of its s
 A camera at the same places that knew where everybody is had the ball in the picture 94 to 95% of the time (10 games),
 so about half of what is missing comes from deciding too late.
 
-Changes, 40 games of 1 minute each:
+Changes to `above`, 40 games of 1 minute each:
 
 | Change | Ball in the picture | Still | Note |
 |---|---|---|---|
-| none | 95% | 65% | |
-| 70 degree lens instead of 84 | 85% | 44% | a half no longer fits |
-| Camera 1 m inside the sideline | 82% | 54% | |
-| 5 pictures a second, results 0.22 s late | 93% | 76% | |
-| Ball found 40% less often | 94% | 75% | |
-| Fly at half the speed | 95% | 64% | turning matters more than flying |
-| Winches turn 5% less than told | 95% | 65% | |
-| Encoder zeros 2 cm off instead of 4 mm | 95% | 64% | up to 30 cm from the planned place, cables up to 301 N |
-| Cables three times as stretchy | 95% | 60% | the camera trembles after flights |
-| Gimbal angle 1 degree off instead of 0.15, slowly changing | 94% | 13% | the picture wanders all the time |
-| 40 spectators | 95% | 65% | |
+| none | 91% | 48% | |
+| 70 degree lens instead of 84 | 88% | 37% | a half no longer fits |
+| Stays in the middle (`sway` 0) | 91% | 51% | going side to side is for the look of it, it doesn't find the ball more often |
+| 1.3 m lower | 91% | 48% | cables down to 13 N |
+| 5 pictures a second, results 0.22 s late | 88% | 49% | |
+| Ball found 40% less often | 90% | 49% | |
+| Fly at half the speed | 91% | 47% | turning matters more than flying |
+| Winches turn 5% less than told | 91% | 46% | |
+| Encoder zeros 2 cm off instead of 4 mm | 90% | 47% | up to 31 cm from the planned place, cables up to 264 N |
+| Cables three times as stretchy | 91% | 48% | |
+| Gimbal angle 1 degree off instead of 0.15, slowly changing | 90% | 9% | the picture wanders all the time |
+| 40 spectators | 92% | 47% | |
 
-Rendered pictures, with the real ball and people networks: five games of 24 to 26 s had the ball in the picture 87 to
-99% of the time (mean 93%), the camera still 56%. One of them was also used to fix how spare balls are handled. The ball network
-found the ball in only 10 to 74% of the pictures where it could be seen: from above it is small and has the colour of a
-wooden floor behind it. The players carry it through most of that.
+`side` reacted much the same in an earlier version, except for the lens (95% to 85%) and when it hung 1 m inside the
+sideline (82%).
+
+Rendered pictures, with the real ball and people networks: with `above`, five games of 26 s had the ball in the picture 86 to
+100% of the time (mean 94%), the camera still 46%. One of them was first at 65%, and was used to fix how a wrong change of half is
+handled. The ball network found the ball in only 17 to 63% of the pictures where it could be seen: from above it is small and has
+the colour of a wooden floor behind it. The players carry it through most of that. An earlier version of `side` had 87 to 99%.
 
 ## Known gaps
 
 - The hardware: winches, cables, pulleys, gimbal, lens. All values marked ASSUMED in `overcam/config.py` follow from a choice.
 - The pulleys are assumed 8.5 m up, two of them 4.3 m outside the sideline. Measure the gym first; `rig.anchors` and the
-  two pictures (`director.eye`, `director.aim`) go together, and the config is checked at the start.
+  two pictures (`director.above_eye`, `director.above_aim`) go together, and the config is checked at the start.
 - Finding the encoder zeros is not part of this. 2 cm is about as bad as it may be.
 - The ball network was not trained on pictures from above. That is the first thing to improve.
-- On a fast break the picture swings over at up to 90 deg/s. A lower `director.aim_speed` is calmer but loses the ball for longer.
-- Fast breaks: it loses the ball for up to 2 s in a typical game.
+- On a fast break the picture swings over at up to 90 deg/s. A lower `director.turn_speed` (`aim_speed` for `side`) is calmer but loses the ball for longer.
+- Fast breaks: it loses the ball for up to 3 s in a typical game, 1.6 s with `side`.
 - Close-ups. The lens doesn't zoom, and the ball is about 19 pixels wide.
