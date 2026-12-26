@@ -152,8 +152,8 @@ Changes to one angle per half, 40 games of 1 minute each, measured with the vers
 | Gimbal angle 1 degree off instead of 0.15, slowly changing | 94% | 13% | the picture wanders all the time |
 | 40 spectators | 94% | 69% | |
 
-Rendered pictures, with the real ball and people networks: with `above`, five games of 26 s had the ball in the picture 92 to
-100% of the time (mean 97%), the camera still 70%. The ball network found the ball in only 21 to 72% of the pictures where it
+Rendered pictures, with the real ball and people networks and three angles: five games of 26 s had the ball in the picture 92 to
+100% of the time (mean 96%) and the camera still 58%. The ball network found the ball in only 12 to 69% of the pictures where it
 could be seen: from above it is small and has the colour of a wooden floor behind it. The players carry it through most of that.
 
 ## Known gaps
