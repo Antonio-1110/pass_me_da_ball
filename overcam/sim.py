@@ -26,7 +26,7 @@ from streamcam.sim import FOUND, WIDTH, Game
 from streamcam.sim import World as Side
 
 from .camera import OverheadCamera, Sensors
-from .config import Config
+from .config import Config, load_config
 from .director import Order
 from .rig import G, Rig
 from .view import Pose, View, direction
@@ -57,7 +57,7 @@ class Plant:
 
     def __init__(self, cfg: Config, s: Setup, rng: np.random.Generator):
         self.rig, self.s, self.r = Rig(cfg.rig), s, rng
-        self.p = np.array(cfg.director.stations()[1][0], float)
+        self.p = np.array(cfg.director.half_court[:3], float)
         self.v = np.zeros(3)
         self.tension = self.rig.tensions(self.p)
         self.out = self.rig.paid_out(self.p, self.tension)
@@ -148,7 +148,7 @@ def play(seed: int, seconds: float = 120.0, cfg: Optional[Config] = None, setup:
     cfg, setup = cfg or Config(), setup or Setup()
     cam = OverheadCamera(cfg, detect=False)
     if mode == "fixed":
-        cam.director.update = lambda *a, **k: Order(0, "half court", "nothing")
+        cam.director.update = lambda *a, **k: Order((0, 0), "nothing")
     w, plant = World(seed, setup), Plant(cfg, setup, np.random.default_rng([seed, 2]))
     view, dt = cam.view, 1 / HZ
     waiting: List = []
@@ -173,7 +173,7 @@ def play(seed: int, seconds: float = 120.0, cfg: Optional[Config] = None, setup:
         bu, bv = view.share(az, el, *at)
         seen = [max(map(abs, view.share(*direction(pose.eye, (*p, 1.0))[:2], *at))) < 1 for p in w.g.p]
         tension = plant.tension
-        off = np.linalg.norm(cam.path - pose.eye) if cam.path is not None else 0.0
+        off = np.linalg.norm(cam.path.p - pose.eye) if cam.path is not None else 0.0
         rows.append((t, *pose.eye, *at, bu, bv, np.mean(seen), np.linalg.norm(plant.v), turn, tension.min(), tension.max(),
                      off, 2 * view.f * 0.12 / dist, w.g.ball[0], cam.director.half))
         if cam.fault:
@@ -228,16 +228,19 @@ def main() -> None:
     ap.add_argument("--games", type=int, default=40)
     ap.add_argument("--seconds", type=float, default=120)
     ap.add_argument("--first", type=int, default=1000)
+    ap.add_argument("--config", help="score your own settings, such as those from tools/overhead_planner.html")
     a = ap.parse_args()
-    res = {}
-    for name, style, mode in (("fixed", "side", "fixed"), ("side", "side", "director"),
-                              ("above", "above", "director")):
-        cfg = Config()
-        cfg.director.style = style
-        res[name] = trial(range(a.first, a.first + a.games), a.seconds, cfg, mode=mode)
-    print(f"{'':28}" + "".join(f"{m:>10}" for m in res))
-    for k in res["fixed"]:
-        print(f"{k:28}" + "".join(f"{res[m][k]:10.1f}" for m in res))
+    each = Config().director.right
+    if a.config:
+        kinds = {"yours": (load_config(a.config), "director")}
+    else:
+        kinds = {"half court": (Config(), "fixed"), "1 angle": (Config(), "director"),
+                 f"{len(each)} angles": (Config(), "director")}
+        kinds["1 angle"][0].director.right = each[:1]
+    res = {k: trial(range(a.first, a.first + a.games), a.seconds, cfg, mode=mode) for k, (cfg, mode) in kinds.items()}
+    print(f"{'':28}" + "".join(f"{m:>12}" for m in res))
+    for k in next(iter(res.values())):
+        print(f"{k:28}" + "".join(f"{res[m][k]:12.1f}" for m in res))
 
 
 if __name__ == "__main__":

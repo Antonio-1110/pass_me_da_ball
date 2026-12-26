@@ -48,7 +48,6 @@ class RigConfig:
     max_speed: float = 3.5
     max_accel: float = 1.6
     ease_s: float = 0.35             # rounds off starts and stops, so that the camera doesn't swing
-    gain: float = 1.2                # speed for every metre from the goal
     hold_gain: float = 2.5           # pulls the camera back to its planned path, 1/s
     tension_gain: float = 2.5e-4     # a cable gives way this much for every newton too much, m/s
     max_off_m: float = 0.6           # this far from the planned path: something is wrong, stop
@@ -66,25 +65,23 @@ class GimbalConfig:
 
 @dataclass
 class DirectorConfig:
-    # The camera has three stations: one for each half of the court and one at half court. It hangs at one of them or
-    # flies to another, always the same way. "above": over the near side of the court, behind the attack, looking to
-    # the basket.
-    # "side": next to the court, looking across it.
-    style: str = "above"
-    # The station of the right half and the point it looks at. The one of the left half is its mirror image.
-    above_eye: tuple = (10.0, 2.0, 6.8)
-    above_aim: tuple = (18.5, 7.5, 1.0)
-    above_mid_eye: tuple = (14.0, 2.0, 6.8)  # half court: on the way, and to find play again
-    above_mid_aim: tuple = (14.0, 8.0, 1.0)
-    side_eye: tuple = (16.0, -2.0, 6.8)
-    side_aim: tuple = (20.0, 5.0, 1.0)
-    side_mid_eye: tuple = (14.0, -2.0, 6.8)
-    side_mid_aim: tuple = (14.0, 5.0, 1.0)
+    # The stations: the fixed places where the camera hangs. Each is x, y, z of the camera and of the point it looks at.
+    # tools/overhead_planner.html shows them in 3D and writes these lines.
+    right: list = field(default_factory=lambda: [
+        [10.0, 2.0, 6.8, 18.5, 7.5, 1.0],             # over the near side, behind the attack
+        [14.5, -2.0, 6.8, 20.0, 6.0, 1.0],            # beside the court
+        [9.5, 4.5, 6.8, 19.0, 7.5, 1.0]])             # further behind the attack, towards the middle
+    left: list = field(default_factory=list)          # none: the mirror image of `right`
+    half_court: list = field(default_factory=lambda: [14.0, 2.0, 6.8, 14.0, 8.0, 1.0])
+    # Every time play comes to a half it is shown from the next station of that half, and again after this long there.
+    rotate_s: float = 15.0           # 0: only when play comes back
+    calm_mps: float = 1.5            # not while play moves faster than this along the court
     turn_speed: float = 60.0         # at most, during a flight: deg/s and deg/s2
     turn_accel: float = 240.0
     gain: float = 2.0                # how sharply it brakes for a station
-    ease_s: float = 0.35             # rounds off starts and stops
-    there: float = 0.02              # this close to a station (1: from there to half court) it has arrived
+    ease_s: float = 0.35             # rounds off starts and stops of the turning
+    there_m: float = 0.10            # this close to a station it has arrived ...
+    there_deg: float = 1.5           # ... and looks nearly the right way
     # Go to the other half once play moves that way and, going on for ahead_s, it or the ball would be past half court.
     ahead_s: float = 1.3
     ball_ahead_s: float = 0.3
@@ -105,12 +102,6 @@ class DirectorConfig:
     look_s: float = 4.0              # nobody there either: look at each half this long, once
     rest_s: float = 30.0             # then wait at half court this long
     blind_s: float = 1.0             # no new pictures: stop
-
-    def stations(self) -> tuple:
-        """Where the camera hangs and what it looks at, for the right half and for half court."""
-        if self.style == "above":
-            return (self.above_eye, self.above_aim), (self.above_mid_eye, self.above_mid_aim)
-        return (self.side_eye, self.side_aim), (self.side_mid_eye, self.side_mid_aim)
 
 
 @dataclass

@@ -2,31 +2,31 @@
 director.py
 
 Which station the camera should be at. It is a state machine: the camera hangs
-at the station of the left half, of the right half or at half court, or it is on
-its way to one of them. While play stays in a half, nothing moves.
+still at a station of the left half, of the right half or at half court, or it is
+on its way to one. A half can have several stations: it is shown from the next one
+each time play comes there, and when play stays there for long.
 
-    left <── to left ──┐             ┌── to right ──> right
-                       half court ───┘
-    (between left and right it flies through half court without stopping)
+    left 1 -> left 2 -> ... -> left 1        while play stays in the left half
+    right 1 -> right 2 -> ... -> right 1     while play stays in the right half
+    left n <-> right m                       when play changes ends
+    half court                               at the start, and when nobody can be found
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import Dict, Optional, Sequence
 
 import numpy as np
 
 from .config import CourtConfig, DirectorConfig
-
-STATIONS = {1: "right", -1: "left", 0: "half court"}
+from .stations import Key
 
 
 @dataclass
 class Order:
-    to: Optional[int]                # 1, -1 or 0. None: stop where you are
-    state: str                       # "right", "to right", "left", "to left", "half court", "to half court" or "stopped"
+    to: Optional[Key]                # half and number of the station. None: stop where you are
     why: str                         # "ball", "players", "search" or "nothing"
 
 
@@ -50,9 +50,13 @@ class Smooth:
 
 
 class Director:
-    def __init__(self, cfg: DirectorConfig, court: CourtConfig):
-        self.c, self.court = cfg, court
+    def __init__(self, cfg: DirectorConfig, court: CourtConfig, count: Dict[int, int]):
+        """count: how many stations each half has."""
+        self.c, self.court, self.count = cfg, court, count
         self.half = 0
+        self.number = {1: 0, -1: 0, 0: 0}             # the station in use of each half
+        self._shown = 0                               # the half in use before
+        self._t_still = 0.0                           # hanging at this station since
         self.players: Optional[float] = None          # middle of the players along the court
         self._t_players = -math.inf
         self.play: Optional[float] = None
@@ -71,7 +75,7 @@ class Director:
         on = [p for p in feet if -m < p[0] < self.court.length + m and -m < p[1] < self.court.width + m]
         if len(on) < self.c.min_players:
             return
-        x, self.players_y = [p[0] for p in on], float(np.median([p[1] for p in on]))
+        x = [p[0] for p in on]
         middle, dt = float(np.median(x)), t - self._t_players
         if self.players is None or dt > 3:
             self.players = middle
@@ -107,38 +111,50 @@ class Director:
             if gone:
                 self.half, self._t_half = -self.half, now
 
-    def update(self, now: float, s: float, ball: Optional[float], trust: float = 1.0, fresh: bool = True) -> Order:
+    def update(self, now: float, at: Optional[Key], ball: Optional[float], trust: float = 1.0,
+               fresh: bool = True) -> Order:
         """
-        s: where on its rail the camera is. ball: how far along the court the ball is.
+        at: the station where the camera hangs, None while it flies. ball: how far along the court the ball is.
         trust: 1 just seen, falls to 0 when it has been out of sight for long.
         """
         if not fresh:
             self._t_play = now
-            return Order(None, "stopped", "nothing")
+            return Order(None, "nothing")
         players = self.players if now - self._t_players < 1.0 else None
         if ball is not None and players is not None and abs(ball - players) > self.c.near_m:
             ball = None                               # so far from everybody: not the game ball
         if ball is None and players is None:
-            return self._order(self._search(now, s), s, "search")
+            return self._order(self._search(now, at), at, now, "search")
         self._t_play, self._crossed, self._stop, self._t_stop = now, False, 0, now
         play = ball if players is None else players
         self._choose(play, ball if ball is not None and trust > 0.5 else None, now, players is not None)
         self._ran = self.leaving()
-        return self._order(self.half, s, "ball" if ball is not None else "players")
+        return self._order(self.half, at, now, "ball" if ball is not None else "players")
 
-    def _order(self, to: int, s: float, why: str) -> Order:
-        return Order(to, ("" if self._there(to, s) else "to ") + STATIONS[to], why)
+    def _order(self, half: int, at: Optional[Key], now: float, why: str) -> Order:
+        """Which station of that half."""
+        c = self.c
+        if half != self._shown:
+            if at is not None and at[0] == self._shown:       # it has shown that one: the next time another one
+                self._next(self._shown)
+            self._shown = half
+        if at != (half, self.number[half]):
+            self._t_still = now
+        elif half and why != "search" and c.rotate_s > 0 and now - self._t_still > c.rotate_s \
+                and abs(self.drift) < c.calm_mps:
+            self._next(half)
+        return Order((half, self.number[half]), why)
 
-    def _there(self, to: int, s: float) -> bool:
-        return abs(s - to) < self.c.there
+    def _next(self, half: int) -> None:
+        self.number[half] = (self.number[half] + 1) % self.count[half]
 
-    def _search(self, now: float, s: float) -> int:
+    def _search(self, now: float, at: Optional[Key]) -> int:
         """
         A station shows its whole half, so if nobody is there they are in the other one.
         After that half court, then each half once, then wait at half court.
         """
-        c = self.c
-        if self.half and not self._there(self.half, s):
+        c, seeing = self.c, None if at is None else at[0]
+        if self.half and seeing != self.half:
             self._t_play = now                        # wait until it has seen the half it is flying to
         gone = now - self._t_play
         if self.half and not self._crossed and gone > (0.0 if self._ran else c.empty_s):
@@ -150,7 +166,7 @@ class Director:
             return self.half
         tour = ((0, c.look_s), (1, c.look_s), (-1, c.look_s), (0, c.rest_s))
         to, stay = tour[self._stop]
-        if not self._there(to, s):
+        if seeing != to:
             self._t_stop = now
         elif now - self._t_stop > stay:
             self._stop, self._t_stop = (self._stop + 1) % len(tour), now
