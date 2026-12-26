@@ -219,24 +219,46 @@ Reproduce: `python -m rebounder.evaluate` `--shots 200 --first-seed 2000` (add `
 ## Finding the ball in real photos
 
 There is no footage from the project's own camera yet, so the detector was tested on public photos:
-basketball pictures from Open Images. Training used 438 photos and the rendered pictures described below. The test used 553 others, by
+basketball pictures from Open Images. Training used 374 photos and the rendered pictures described below. The test used 553 others, by
 photographers who are not in the training set. Each photo was scaled so the ball has the size below,
 and a 416 px window around it was searched. Partly hidden and cut-off balls were not counted.
 
 | Ball in the picture (width) | Balls tested | Found by colour | Found by the network | False finds per window, colour | network |
 |---|---|---|---|---|---|
-| 12 px (12 m away) | 230 | 22% | 83% | 0.8 | 0.17 |
-| 20 px (7 m) | 227 | 47% | 89% | 2.0 | 0.15 |
-| 30 px (5 m) | 220 | 42% | 94% | 3.5 | 0.08 |
-| 50 px (3 m) | 194 | 36% | 96% | 4.4 | 0.08 |
-| 100 px (1.5 m) | 109 | 39% | 100% | 3.3 | 0.04 |
+| 12 px (12 m away) | 230 | 22% | 80% | 0.8 | 0.08 |
+| 20 px (7 m) | 227 | 47% | 89% | 2.0 | 0.07 |
+| 30 px (5 m) | 220 | 42% | 92% | 3.5 | 0.03 |
+| 50 px (3 m) | 194 | 36% | 95% | 4.4 | 0.04 |
+| 100 px (1.5 m) | 109 | 39% | 98% | 3.3 | 0.01 |
 
 Colour fails because real balls are brown, dark red or striped as often as orange, and so are floors,
 hands and shirts. The colour detector is still there (`detector.model: ""`) as the fast option.
 These photos are mostly sharp and taken by people standing up; the robot looks up from 0.62 m.
 
-The network is YOLOX-Nano (Apache-2.0), pretrained on COCO, retrained for 2500 steps of 16 crops from the photos, then
-2000 steps of half photos, half rendered pictures.
+The network is YOLOX-Nano (Apache-2.0), pretrained on COCO, retrained for 10,000 steps of 64 crops: photos, rendered
+pictures, and basketballs cut from the training photos and pasted into COCO photos of other sports. Then 4,500 steps of 48 larger crops,
+a quarter of them rendered pictures from the overhead camera (`overcam/`).
+
+Searching for a lost ball halves the frame, so a ball 7 m away is about 10 px wide there. Same test, against the network used before:
+
+| Ball in the searched picture | Found, before | Found, now | False finds, before | now |
+|---|---|---|---|---|
+| 6 px (12 m away) | 4% | 36% | 0.23 | 0.20 |
+| 8 px | 33% | 62% | 0.18 | 0.13 |
+| 10 px (7 m) | 67% | 71% | 0.21 | 0.10 |
+
+From 12 px up it finds up to 2 points fewer than before.
+
+On 153 rendered pictures from the overhead camera, from games and floors that training did not have (337 balls at least half visible),
+against the same network without the overhead pictures in its training:
+
+| Search | Found, without | Found, now | False finds per picture, without | now |
+|---|---|---|---|---|
+| Whole picture at half size, as `BallNet` does | 50% | 85% | 0.30 | 0.27 |
+| Whole picture at full size | 85% | 93% | 0.33 | 0.29 |
+| Window round the expected place | 87% | 94% | 0.04 | 0.02 |
+
+Those are the same kind of rendering as in training. The whole drives below were run with the network before this one.
 Photos: Open Images, CC BY 2.0, annotations CC BY 4.0, by Google. None are in this repository.
 
 ## Test on rendered pictures
