@@ -82,7 +82,7 @@ class DirectorConfig:
     sway: float = 0.8                # how far it goes along, 1: as far as play
     sway_m: float = 4.0              # and at most this far from the middle of the court
     slack_m: float = 2.0
-    sway_s: float = 1.0              # smoothing of where play is
+    sway_s: float = 2.0              # smoothing of where play is
     # When play changes ends, "above" has to turn right round. It swings out to the near side of the court on the
     # way and looks across it, so that play passes in front of the camera and never under it.
     turn_y: float = 1.0
@@ -98,6 +98,10 @@ class DirectorConfig:
     follow_mps: float = 1.8          # this fast: keep the ball within travel_zone already
     near_m: float = 9.0              # a ball further along the court from the middle of the players is not the game ball
     settle_s: float = 4.0            # and don't change back within this long
+    stay_m: float = 5.0              # players this far inside the half and not leaving: the ball alone changes nothing
+    wrong_m: float = 3.0             # players this far inside the other half and not coming: it was a mistake, go back
+    wrong_s: float = 0.5
+    first_s: float = 1.0             # but after this long when it had only just found play
     side_s: float = 0.3              # smoothing of where play is and how it moves
     min_players: int = 3
     players_smooth_s: float = 0.2

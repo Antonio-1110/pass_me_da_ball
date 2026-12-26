@@ -71,6 +71,7 @@ class Director:
         self._crossed = False                         # gone there after it
         self._aim: Optional[np.ndarray] = None        # moved away from the usual view for the ball
         self._t_out = -math.inf
+        self._t_right = -math.inf                     # last time players were not clearly in the half that isn't shown
 
     def shot(self, half: int) -> Tuple[np.ndarray, np.ndarray]:
         c, above = self.c, self.c.style == "above"
@@ -98,18 +99,26 @@ class Director:
     def leaving(self) -> bool:
         return self.half * self.drift < -self.c.leave_mps
 
-    def _choose(self, play: float, ball: Optional[float], now: float) -> None:
-        """Which half to show. play: middle of the players, or the ball if they can't be seen."""
+    def _choose(self, play: float, ball: Optional[float], now: float, sure: bool) -> None:
+        """Which half to show. play: middle of the players (sure), or the ball if they can't be seen."""
         c, mid = self.c, self.court.length / 2
         self.play, self.drift = self._play.add(now, play), self._play.v
         if ball is not None:
             self._ball.add(now, ball)
+        side = self.half * (self.play - mid)          # how far play is on the side that is shown
+        if not (sure and side < -c.wrong_m and self.half * self.drift < c.leave_mps):
+            self._t_right = now
         if self.half == 0:
-            self.half, self._t_half = (1 if self.play > mid else -1), now
+            self.half = 1 if self.play > mid else -1  # a guess, so it may change its mind sooner
+            self._t_half = now - c.settle_s + c.first_s
+        elif now - self._t_right > c.wrong_s:         # everybody is in the other half and stays there
+            self.half, self._t_half, self._t_right = -self.half, now, now
         elif now - self._t_half > c.settle_s:
             there = self.play + c.ahead_s * self.drift
             gone = self.leaving() and self.half * (there - mid) < 0
-            if ball is not None and self.half * self._ball.v < -c.leave_mps:
+            # Not when all players are far inside this half and stay: then something else was taken for the ball.
+            stay = sure and side > c.stay_m and not self.leaving()
+            if ball is not None and not stay and self.half * self._ball.v < -c.leave_mps:
                 there = self._ball.x + c.ball_ahead_s * self._ball.v
                 gone |= self.half * (there - mid) < -c.ball_past_m
             if gone:
@@ -137,7 +146,7 @@ class Director:
             return self._search(now)
         self._t_play, self._crossed = now, False
         play = ball_x if players is None else players
-        self._choose(play, ball_x if ball is not None and trust > 0.5 else None, now)
+        self._choose(play, ball_x if ball is not None and trust > 0.5 else None, now, players is not None)
         to, home = self.shot(self.half)
         if c.style == "above":
             seen = ball if ball is not None and trust > 0.5 else None

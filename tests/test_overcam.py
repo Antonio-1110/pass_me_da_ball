@@ -176,6 +176,27 @@ def test_an_empty_half_means_play_is_in_the_other_one():
     assert {q.view for q in later} == {"wide", "right", "left"} and later[-1].view == "wide"
 
 
+def test_a_wrong_find_of_the_ball_does_not_send_it_to_the_empty_half():
+    c = side()
+    d = Director(c.director, c.court, c.gimbal, View(c.view))
+    for i in range(100):
+        d.see_players(i * 0.1, feet(6.0))
+        x = 6.0 if i < 80 else 6.0 + (i - 80)                   # "the ball" goes to the other half, nobody follows
+        s = d.update(i * 0.1, d.shot(-1)[0], (0.0, -30.0), (x, 7.0))
+    assert s.view == "left"
+
+
+def test_goes_back_soon_after_a_wrong_change():
+    c = side()
+    d = Director(c.director, c.court, c.gimbal, View(c.view))
+    run(d, [6.0] * 20)
+    d.half, d._t_half = 1, 1.9
+    for i in range(20, 30):
+        d.see_players(i * 0.1, feet(6.0))
+        s = d.update(i * 0.1, d.shot(1)[0], None, None)
+    assert s.view == "left"
+
+
 # -- above the court ----------------------------------------------------------
 def test_above_goes_from_side_to_side_with_play():
     c = Config()
