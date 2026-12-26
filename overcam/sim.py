@@ -27,6 +27,7 @@ from streamcam.sim import World as Side
 
 from .camera import OverheadCamera, Sensors
 from .config import Config
+from .director import Order
 from .rig import G, Rig
 from .view import Pose, View, direction
 
@@ -56,7 +57,7 @@ class Plant:
 
     def __init__(self, cfg: Config, s: Setup, rng: np.random.Generator):
         self.rig, self.s, self.r = Rig(cfg.rig), s, rng
-        self.p = np.array(cfg.director.wide()[0], float)
+        self.p = np.array(cfg.director.stations()[1][0], float)
         self.v = np.zeros(3)
         self.tension = self.rig.tensions(self.p)
         self.out = self.rig.paid_out(self.p, self.tension)
@@ -141,30 +142,13 @@ COLUMNS = ("t", "x", "y", "z", "pan", "tilt", "ball_u", "ball_v", "players", "sp
            "off_path", "ball_px", "ball_x", "half")
 
 
-def chase(cam: OverheadCamera, gap=(0.0, -7.0)) -> None:
-    """For comparison: always fly to the same place next to the ball and look at it."""
-    d = cam.director
-
-    def update(now, eye, ball, ball_at, trust=1.0, fresh=True):
-        b = cam.picker.ball
-        if b is not None and now - b.seen < 0.4:
-            p = cam._ball_point(cam._track_eye, b, *b.at(now)[:2])
-            d._goal = (np.array([p[0] + gap[0], p[1] + gap[1], 6.5]), np.array([p[0], p[1], 1.0]))
-        eye, aim = getattr(d, "_goal", d.shot(0))
-        return type("S", (), dict(eye=eye, aim=aim, view="", why="ball"))()
-    d.update = update
-
-
 def play(seed: int, seconds: float = 120.0, cfg: Optional[Config] = None, setup: Optional[Setup] = None,
          mode: str = "director") -> np.ndarray:
-    """One game. mode: director, chaser, or fixed (stays at the wide picture; both for style "side"). One row of COLUMNS per control step."""
+    """One game. mode: director, or fixed (stays at half court). One row of COLUMNS per control step."""
     cfg, setup = cfg or Config(), setup or Setup()
     cam = OverheadCamera(cfg, detect=False)
-    if mode == "chaser":
-        chase(cam)
-    elif mode == "fixed":
-        wide = cam.director.shot(0)
-        cam.director.update = lambda *a, **k: type("S", (), dict(eye=wide[0], aim=wide[1], view="wide", why="ball"))()
+    if mode == "fixed":
+        cam.director.update = lambda *a, **k: Order(0, "half court", "nothing")
     w, plant = World(seed, setup), Plant(cfg, setup, np.random.default_rng([seed, 2]))
     view, dt = cam.view, 1 / HZ
     waiting: List = []
@@ -189,7 +173,7 @@ def play(seed: int, seconds: float = 120.0, cfg: Optional[Config] = None, setup:
         bu, bv = view.share(az, el, *at)
         seen = [max(map(abs, view.share(*direction(pose.eye, (*p, 1.0))[:2], *at))) < 1 for p in w.g.p]
         tension = plant.tension
-        off = np.linalg.norm(cam.path.p - pose.eye) if cam.path is not None else 0.0
+        off = np.linalg.norm(cam.path - pose.eye) if cam.path is not None else 0.0
         rows.append((t, *pose.eye, *at, bu, bv, np.mean(seen), np.linalg.norm(plant.v), turn, tension.min(), tension.max(),
                      off, 2 * view.f * 0.12 / dist, w.g.ball[0], cam.director.half))
         if cam.fault:
@@ -246,7 +230,7 @@ def main() -> None:
     ap.add_argument("--first", type=int, default=1000)
     a = ap.parse_args()
     res = {}
-    for name, style, mode in (("fixed", "side", "fixed"), ("chaser", "side", "chaser"), ("side", "side", "director"),
+    for name, style, mode in (("fixed", "side", "fixed"), ("side", "side", "director"),
                               ("above", "above", "director")):
         cfg = Config()
         cfg.director.style = style

@@ -6,6 +6,7 @@ import pytest
 from overcam.camera import OverheadCamera
 from overcam.config import Config, load_config
 from overcam.director import Director
+from overcam.rail import Rail
 from overcam.rig import G, Glide, Rig
 from overcam.sim import COLUMNS, Plant, Setup, play, score
 from overcam.view import View, direction, floor
@@ -69,7 +70,7 @@ def test_refuses_a_rig_that_cannot_hold_the_camera():
     with pytest.raises(ValueError, match="cannot hold"):
         OverheadCamera(c, detect=False)
     c = side()
-    c.director.eye = (16.0, -2.0, 3.0)                          # down among the players
+    c.director.side_eye = (16.0, -2.0, 3.0)                          # down among the players
     with pytest.raises(ValueError, match="box"):
         OverheadCamera(c, detect=False)
     with pytest.raises(ValueError, match="style"):
@@ -77,7 +78,7 @@ def test_refuses_a_rig_that_cannot_hold_the_camera():
         c.director.style = "below"
         OverheadCamera(c, detect=False)
     c = side()
-    c.director.aim = (16.0, -2.0, 1.0)
+    c.director.side_mid_aim = (14.0, -2.0, 1.0)
     with pytest.raises(ValueError, match="across"):
         OverheadCamera(c, detect=False)
 
@@ -105,35 +106,70 @@ def test_a_glide_stays_in_its_box_wherever_it_is_sent():
     assert out < 0.05
 
 
+# -- rail -----------------------------------------------------------------------
+@pytest.mark.parametrize("style", ["above", "side"])
+def test_the_stations_are_where_the_config_says(style):
+    c = Config()
+    c.director.style = style
+    rail = Rail(c.director, c.court.length, c.rig, c.gimbal)
+    (eye, aim), (mid, _) = c.director.stations()
+    assert rail.eye(1) == pytest.approx(eye) and rail.eye(0) == pytest.approx(mid)
+    az, el, _ = direction(eye, aim)
+    assert rail.look(1) == pytest.approx((az, -el))
+    assert rail.eye(-1) == pytest.approx((28 - eye[0], *eye[1:])) and rail.look(-1) == pytest.approx((-az, -el))
+
+
+@pytest.mark.parametrize("style, share", [("above", 0.9), ("side", 0.95)])
+def test_a_station_covers_its_half(style, share):
+    c = Config()
+    c.director.style = style
+    v, rail = View(c.view), Rail(c.director, c.court.length, c.rig, c.gimbal)
+    seen = [v.inside(*v.pixel(*direction(rail.eye(1), (x, y, 1.0))[:2], *rail.look(1)))
+            for x in np.arange(14.5, 28, 0.5) for y in np.arange(0.25, 15, 0.5)]
+    assert np.mean(seen) > share
+
+
+def test_a_bent_rail_is_flown_slowly_enough():
+    c = Config()
+    c.director.above_eye = (9.5, 7.5, 6.8)
+    rail = Rail(c.director, c.court.length, c.rig, c.gimbal)
+    for s in np.linspace(-1, 1, 21):
+        v, a = rail.flight(s, rail.speed, rail.accel)
+        assert np.linalg.norm(v) <= c.rig.max_speed + 1e-6 and np.linalg.norm(a) <= c.rig.max_accel + 1e-6
+
+
 # -- director -----------------------------------------------------------------
 def director():
-    c = side()
-    return Director(c.director, c.court, c.gimbal, View(c.view))
+    c = Config()
+    return Director(c.director, c.court)
 
 
 def feet(x, n=10):
     return [np.array([x + d, 3.0 + d, 0.0]) for d in np.linspace(-3, 3, n)]
 
 
-def run(d, xs, dt=0.1):
-    """Players at xs, one place per dt; the camera is always where it is wanted."""
-    eye, shots = d.shot(0)[0], []
+def run(d, xs, dt=0.1, start=0.0, s=0.0):
+    """Players at xs, one place per dt; the camera needs 4 s from end to end."""
+    out = []
     for i, x in enumerate(xs):
+        t = start + i * dt
         if x is not None:
-            d.see_players(i * dt, feet(x))
-        s = d.update(i * dt, eye, None, None)
-        eye = s.eye
-        shots.append(s)
-    return shots
+            d.see_players(t, feet(x))
+        o = d.update(t, s, None)
+        s += float(np.clip(o.to - s, -0.5 * dt, 0.5 * dt))
+        out.append(o)
+    return out
 
 
-def test_one_picture_for_each_half_and_one_change():
-    s = run(director(), [21 + 2 * math.sin(i / 5) for i in range(80)] + list(np.arange(21, 7, -0.4)) + [7.0] * 40)
-    views = [q.view for q in s]
-    assert set(views[:80]) == {"right"} and views[-1] == "left"
-    assert sum(a != b for a, b in zip(views, views[1:])) == 1
-    assert s[0].eye[0] + s[-1].eye[0] == pytest.approx(28)      # mirror images
-    assert s[0].eye[1] == s[-1].eye[1]                          # from the same side of the court
+def states(orders):
+    return [o.state for i, o in enumerate(orders) if i == 0 or o.state != orders[i - 1].state]
+
+
+def test_the_states_of_a_change_of_ends():
+    play = [21 + 2 * math.sin(i / 5) for i in range(80)] + list(np.arange(21, 7, -0.4)) + [7.0] * 60
+    o = run(director(), play)
+    assert states(o) == ["to right", "right", "to left", "left"]
+    assert {q.to for q in o[:80]} == {1}                        # play that stays in the half moves nothing
 
 
 def test_people_next_to_the_court_do_not_count():
@@ -142,102 +178,45 @@ def test_people_next_to_the_court_do_not_count():
     assert d.players == pytest.approx(20.0)
 
 
-def test_the_view_moves_only_as_far_as_the_ball_needs():
-    d = director()
-    d.see_players(0.0, feet(21.0))
-    eye, home = d.shot(1)
-    middle = direction(eye, home)[:2]
-    assert d.update(0.0, eye, middle, (20.0, 5.0)).aim == pytest.approx(home)
-    far = direction(eye, (28.0, -0.5, 0.5))[:2]
-    assert d._off(eye, home, far) > 1
-    aim = d.update(0.02, eye, far, (27.5, 0.0)).aim
-    assert d._off(eye, aim, far) == pytest.approx(d.c.inner, abs=0.05)
-    held = d.update(0.04, eye, direction(eye, (27.8, -0.3, 0.5))[:2], (27.3, 0.0)).aim
-    assert held == pytest.approx(aim)                           # and then stands still
-    d.see_players(0.06, feet(21.0))
-    assert d.update(0.06, eye, middle, (20.0, 5.0)).aim == pytest.approx(aim)
-    d.see_players(1.2, feet(21.0))
-    assert d.update(1.2, eye, middle, (20.0, 5.0)).aim == pytest.approx(home)
-
-
-def test_a_ball_far_from_everybody_does_not_hold_the_camera():
+def test_a_ball_far_from_everybody_does_not_count():
     d = director()
     d.see_players(0.0, feet(22.0))
-    eye, home = d.shot(1)
-    s = d.update(0.0, eye, direction(eye, (6.0, 12.0, 0.5))[:2], (6.0, 12.0))
-    assert s.why == "players" and s.aim == pytest.approx(home)
+    o = d.update(0.0, 0.0, 6.0)
+    assert o.why == "players" and o.to == 1
 
 
 def test_an_empty_half_means_play_is_in_the_other_one():
+    o = run(director(), [21.0] * 30 + [None] * 30)
+    assert states(o) == ["to right", "right", "to left"]
+
+
+def test_nobody_anywhere_half_court_then_a_look_at_each_half():
+    o = run(director(), [21.0] * 30 + [None] * 600)
+    assert states(o) == ["to right", "right", "to left", "left", "to half court", "half court", "to right", "right",
+                         "to left", "left", "to half court", "half court"]
+
+
+def test_no_pictures_means_stop():
     d = director()
-    s = run(d, [21.0] * 10 + [None] * 40)
-    assert s[9].view == "right" and s[30].view == "left"
-    later = run(director(), [None] * 400)
-    assert {q.view for q in later} == {"wide", "right", "left"} and later[-1].view == "wide"
+    run(d, [21.0] * 30)
+    o = d.update(3.0, 1.0, None, fresh=False)
+    assert (o.to, o.state) == (None, "stopped")
 
 
 def test_a_wrong_find_of_the_ball_does_not_send_it_to_the_empty_half():
-    c = side()
-    d = Director(c.director, c.court, c.gimbal, View(c.view))
+    d = director()
     for i in range(100):
         d.see_players(i * 0.1, feet(6.0))
         x = 6.0 if i < 80 else 6.0 + (i - 80)                   # "the ball" goes to the other half, nobody follows
-        s = d.update(i * 0.1, d.shot(-1)[0], (0.0, -30.0), (x, 7.0))
-    assert s.view == "left"
+        o = d.update(i * 0.1, -1.0, x)
+    assert o.state == "left"
 
 
 def test_goes_back_soon_after_a_wrong_change():
-    c = side()
-    d = Director(c.director, c.court, c.gimbal, View(c.view))
+    d = director()
     run(d, [6.0] * 20)
     d.half, d._t_half = 1, 1.9
-    for i in range(20, 30):
-        d.see_players(i * 0.1, feet(6.0))
-        s = d.update(i * 0.1, d.shot(1)[0], None, None)
-    assert s.view == "left"
-
-
-# -- above the court ----------------------------------------------------------
-def test_above_goes_from_side_to_side_with_play():
-    c = Config()
-    d = Director(c.director, c.court, c.gimbal, View(c.view))
-    eye = d.shot(1)[0]
-    ys = []
-    for i in range(80):
-        y = 7.0 + (i % 3) if i < 40 else 13.0
-        d.see_players(i * 0.1, [np.array([20.0 + k, y, 0.0]) for k in range(4)])
-        ys.append(d.update(i * 0.1, eye, None, None).eye[1])
-    assert set(ys[:40]) == {7.5}                                # small moves of play don't move it
-    assert 10.5 < ys[-1] <= 7.5 + c.director.sway_m
-
-
-def test_above_turns_round_with_play_in_front_of_it():
-    cam, plant = hang(Config())
-
-    def players(x):
-        def boxes(pose):
-            out = []
-            for p in feet(x) + [np.array([x, 11.0, 0.0])]:
-                u, v = cam.view.pixel(*direction(pose.eye, p)[:2], pose.pan, pose.tilt)
-                if cam.view.inside(u, v):
-                    out.append((u - 20, v - 100, u + 20, v))
-            return [], out
-        return boxes
-    fly(cam, plant, 12, pictures=players(20.0))
-    assert plant.pan == pytest.approx(85, abs=8) and plant.p[0] == pytest.approx(9.5, abs=0.5) and plant.p[1] > 4
-    pans, ys, tilts = [], [], []
-    for k in range(100):
-        fly(cam, plant, 0.1, 12 + k / 10, players(max(20.0 - 0.6 * k, 6.0)))
-        pans.append(plant.pan)
-        ys.append(plant.p[1])
-        tilts.append(plant.tilt)
-    assert pans[-1] == pytest.approx(-90, abs=15) and plant.p[0] == pytest.approx(18.5, abs=0.5)
-    assert max(np.diff(pans)) < 3 and max(tilts) < 60           # one way round, and never looks straight down
-    assert min(ys) < 4 and ys[-1] > ys[int(np.argmin(np.abs(pans)))]
-
-
-def test_above_keeps_made_up_games_in_the_picture():
-    assert np.mean([score(play(k, 30))["ball in picture %"] for k in (3, 4)]) > 75
+    assert run(d, [6.0] * 10, start=2.0, s=0.9)[-1].to == -1
 
 
 # -- the whole thing ----------------------------------------------------------
@@ -270,29 +249,62 @@ def people_at(cam, x):
     return boxes
 
 
-def test_flies_to_play_and_then_hangs_still():
-    cam, plant = hang()
-    fly(cam, plant, 8, pictures=people_at(cam, 18.0))
-    eye, aim = cam.director.shot(1)
-    assert plant.p == pytest.approx(eye, abs=0.06)
-    az, el, _ = direction(plant.p, aim)
-    assert (plant.pan, plant.tilt) == pytest.approx((az, -el), abs=0.8)
+@pytest.mark.parametrize("style", ["above", "side"])
+def test_flies_to_play_and_then_hangs_still(style):
+    cfg = Config()
+    cfg.director.style = style
+    cam, plant = hang(cfg)
+    cmds = fly(cam, plant, 10, pictures=people_at(cam, 20.0))
+    assert cmds[-1].state == "right"
+    assert plant.p == pytest.approx(cam.rail.eye(1), abs=0.06)
+    assert (plant.pan, plant.tilt) == pytest.approx(cam.rail.look(1), abs=0.8)
     where = []
     for k in range(20):
-        fly(cam, plant, 0.1, 8 + k / 10, people_at(cam, 18.0))
-        where.append(plant.p.copy())
+        fly(cam, plant, 0.1, 10 + k / 10, people_at(cam, 18.0 + k / 5))
+        where.append((*plant.p, plant.pan / 50, plant.tilt / 50))
     assert np.ptp(where, axis=0).max() < 0.01
 
 
-def test_no_pictures_no_flight():
-    cfg = side()
-    cfg.director.eye = (21.0, -2.0, 6.8)
+def test_every_flight_is_the_same():
+    flights = []
+    for way in (1, -1):
+        cam, plant = hang(Config())
+        fly(cam, plant, 10, pictures=people_at(cam, 14 + 7 * way))
+        track = []
+        for k in range(100):
+            fly(cam, plant, 0.1, 10 + k / 10, people_at(cam, 14 + way * max(7 - 0.6 * k, -7)))
+            track.append((way * (cam.path[0] - 14), *cam.path[1:], way * cam.rail.look(cam.looks.p[0])[0]))
+        assert cam.order.state == {1: "left", -1: "right"}[way]
+        flights.append(np.array(track))
+    a, b = flights
+    x = np.linspace(-3.8, 3.8, 30)
+    looks = [np.interp(x, f[::-1, 0], f[::-1, 3]) if f[0, 0] > f[-1, 0] else np.interp(x, f[:, 0], f[:, 3]) for f in (a, b)]
+    assert looks[0] == pytest.approx(looks[1], abs=2)           # at the same place it looks the same way
+    assert np.ptp(a[:, 1:3], axis=0).max() < 1e-6               # a straight line
+    pan = a[:, 3]
+    assert np.diff(pan).max() < 0.3                            # one way round, and no stop in the middle
+
+
+def test_joins_the_rail_from_wherever_it_hangs():
+    cfg = Config()
     cam, plant = hang(cfg)
-    fly(cam, plant, 0.4, pictures=people_at(cam, 18.0))
-    fly(cam, plant, 3.6, 0.4)
+    rig = Rig(cfg.rig)
+    plant.p = np.array([12.0, 7.0, 6.2])
+    plant.tension = rig.tensions(plant.p)
+    plant.out = rig.paid_out(plant.p, plant.tension)
+    cmds = fly(cam, plant, 14, pictures=people_at(cam, 20.0))
+    assert not cam.fault and cmds[-1].state == "right"
+    assert plant.p == pytest.approx(cam.rail.eye(1), abs=0.06)
+
+
+def test_no_pictures_no_flight():
+    cam, plant = hang(Config())
+    fly(cam, plant, 1.5, pictures=people_at(cam, 16.0))
+    cmds = fly(cam, plant, 3.5, 1.5)
+    assert cmds[-1].state == "stopped"
     a = plant.p.copy()
-    fly(cam, plant, 1.0, 4.0)
-    assert plant.p == pytest.approx(a, abs=0.01) and 14.1 < plant.p[0] < 18
+    fly(cam, plant, 1.0, 5.0)
+    assert plant.p == pytest.approx(a, abs=0.01) and 10.5 < plant.p[0] < 13.9
 
 
 @pytest.mark.parametrize("break_it, why", [
@@ -339,8 +351,11 @@ def test_a_ball_beside_the_court_is_not_even_considered():
     assert len(cam.finds) == 2
 
 
-def test_keeps_made_up_games_in_the_picture():
-    runs = [play(k, 30, side()) for k in (1, 2)]
+@pytest.mark.parametrize("style", ["above", "side"])
+def test_keeps_made_up_games_in_the_picture(style):
+    cfg = Config()
+    cfg.director.style = style
+    runs = [play(k, 30, cfg) for k in (1, 2)]
     assert np.mean([score(r)["ball in picture %"] for r in runs]) > 80
     c = side().rig
     for r in runs:

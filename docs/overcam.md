@@ -8,53 +8,74 @@ has to pan and tilt. It uses the ball network from `rebounder/` and the ball tra
 
 ## What it does
 
-- **It hangs over the court behind the attack and looks at the basket.** One such picture for each half of the court.
-- **It goes from side to side with play**, up to 4 m from the middle, but only when play is more than 2 m off where it
-  hangs. Small moves of play don't move it.
-- **One flight when play changes ends.** It starts when the players, or the ball, are on their way to the other half, not
-  when they get there. The camera goes out to the near sideline and turns there, so play passes in front of it. If it
-  turned over the middle, play would pass under it, where it cannot follow.
-- **It turns in between only if the ball leaves the picture**, just far enough to have it back, and returns after.
-- **Nobody in the picture:** the other half, then a wide picture from half court, then each half once, then it waits at
-  the wide one and looks again every half minute.
+The camera has three fixed stations. It hangs still at one of them, or it flies to another along one straight line. It never
+follows the ball.
 
-By default it hangs 6.8 m up, 4.5 m behind the half court line as seen from the basket it looks at.
+```text
+          play is in         play is in
+         the left half      the right half
+              ┌──── to left ◄────┐
+              ▼                  │
+          ┌──────┐           ┌───────┐
+          │ left │           │ right │        hangs still, sees its whole half
+          └──────┘           └───────┘
+              │                  ▲
+              └──── to right ────┘
+     nobody left there, nor in the other half
+              │                  │
+              ▼                  ▼
+              to half court ──► half court ──► looks at each half in turn, then waits
+```
 
-### Two styles
+| State | What the camera does | What ends it |
+|---|---|---|
+| `right`, `left` | Hangs still and shows that half | Play is on its way to the other half, or the half is empty for 0.5 s |
+| `to right`, `to left` | Flies to that station: 4.6 s from end to end (`side` 3.3 s), turning in the first 2.6 s | It arrives, or play turns back: then it goes back along the same line, but not within 4 s |
+| `half court`, `to half court` | Shows the middle of the court. It starts here, and comes here when both halves were empty | It sees play. Otherwise it looks at each half once for 4 s, waits 30 s and looks again |
+| `stopped` | Stays where it is | Pictures come again (none for 1 s), or `reset()` after a fault |
 
-`director.style` picks where it hangs:
+- **On its way** means: the middle of the players moves to the other half at more than 0.8 m/s and would be there in 1.3 s, or the ball is
+  already 1 m past half court and going on. Not when all players stay deep in this half: then something else was taken for the ball.
+- **A wrong change is taken back** once all players have been in the other half for 0.5 s and stay there.
 
-- `above` (default): as described here.
-- `side`: 2 m outside the sideline, looking across the court. The two pictures are mirror images, left stays left for the
-  viewer, and it never goes from side to side.
+### Stations
 
-`side` is steadier and loses the ball less often, because a change of ends takes a third of the turning and nobody passes
-under the camera. `above` shows the play towards the basket, and the ball is nearly as large in the picture. See the results.
+| | `above` (default) | `side` |
+|---|---|---|
+| For the right half | 4 m behind half court, 2 m inside the near sideline, 6.8 m up | 2 m past half court, 2 m outside the near sideline, 6.8 m up |
+| Looks | At the basket, 57 degrees to the side | Across the court, 30 degrees to the side |
+
+The left half is the mirror image, half court is in the middle between them. `director.style` picks the column, and
+`director.above_eye`, `above_aim` and so on the places. `rail.py` works out how fast the line between them may be flown.
+
+`above` hangs near the sideline and not over the middle of the court for one reason: play that changes ends passes in front of it. From
+stations over the middle (y 7.5) it had to swing out to the side to turn, took 2 to 3 times as long, and had the ball in the picture 80% of the time.
 
 ## How it works
 
 ```text
 picture ─► ball network ───► which find is the game ball ─┐
-      └──► people network ─► where they stand on court ───┴─► director: hang where, look at what
+      └──► people network ─► where they stand on court ───┴─► director: which station
                                                                  │
    winch encoders, cable pull ─► where the camera is ─┐          ▼
-                                                      ├─► smooth flight ─► 4 cable speeds
-                                          gimbal ─────┴──────────────────► pan and tilt speed
+                                                      ├─► flight along the rail ─► 4 cable speeds
+                                          gimbal ─────┴──────────────────────────► pan and tilt speed
 ```
 
-- `director.py` picks the picture. Players are placed on the court by their feet, so spectators don't count. A ball that lies next to
+- `director.py` is the state machine. Players are placed on the court by their feet, so spectators don't count. A ball that lies next to
   the court, or that is 9 m from the middle of the players, is not the game ball.
+- `rail.py` holds the stations and the line between them.
 - `rig.py` turns a movement into cable speeds, and cable lengths into a place. Four cables pull on a camera that three could hold.
   The spare pull is used to keep all of them tight, between 15 and 400 N.
 - `camera.py` puts it together. Pictures may be slow (10 a second); the motors get new speeds 50 times a second.
-- The pan and tilt aim at a point on the court, so they make up for the flight and for swinging. While `above` flies, they
-  hold a direction instead: a point that moves over the court would pass under the camera and make it spin.
+- When it starts, or after `reset()`, the camera may hang anywhere: it first goes straight to the nearest place on the line.
 
 ```python
 cam = OverheadCamera(load_config("my.yaml"))
 cam.see(t, picture)                                              # in one thread, for every picture
 cmd = cam.control(t, Sensors(paid_out, tension, pan, tilt))      # in another, 50 times a second
 cmd.line_speeds, cmd.pan_dps, cmd.tilt_dps                       # m/s for each winch (+ lets out), deg/s
+cmd.state                                                        # "left", "to right", ...
 ```
 
 ## Safety
@@ -72,59 +93,51 @@ qualified to check the anchors. Test it over an empty court.
 `python -m overcam.sim --first 2000`: 40 games of 2 minutes that nothing was tuned on, with the made-up games of
 `streamcam/sim.py`. The cables are springs, the winches lag, and encoders, load cells and gimbal have small errors.
 
-| | Never moves | Flies along with the ball | `side` | `above` |
-|---|---|---|---|---|
-| Ball in the picture | 52% | 45% | 96% | 90% |
-| Longest time without the ball, mean per game | 8.5 s | 24.3 s | 1.6 s | 3.0 s |
-| Players in the picture | 58% | 42% | 95% | 89% |
-| Camera neither flies nor turns | 98% | 48% | 67% | 48% |
-| Camera does not turn | 98% | 49% | 68% | 71% |
-| Moves per minute | 3.0 | 3.6 | 8.1 | 3.2 |
-| Degrees turned per minute | 25 | 552 | 388 | 768 |
-| Metres flown per minute | 0 | 40 | 15 | 60 |
-| Width of the ball in the picture, pixels | 18 | 21 | 19 | 17 |
-| Furthest from the planned path, all games | 7 cm | 13 cm | 8 cm | 13 cm |
-| Lowest pull in a cable, all games | 42 N | 20 N | 30 N | 60 N |
-| Highest pull in a cable, all games | 253 N | 253 N | 251 N | 219 N |
+| | Stays at half court | `above` | `side` |
+|---|---|---|---|
+| Ball in the picture | 51% | 94% | 96% |
+| Longest time without the ball, mean per game | 8.6 s | 2.9 s | 1.8 s |
+| Players in the picture | 57% | 94% | 96% |
+| Camera neither flies nor turns | 98% | 70% | 78% |
+| Moves per minute | 0.1 | 3.4 | 3.6 |
+| Degrees turned per minute | 22 | 489 | 266 |
+| Metres flown per minute | 0 | 30 | 16 |
+| Width of the ball in the picture, pixels | 18 | 17 | 19 |
+| Furthest from the planned path, all games | 7 cm | 10 cm | 8 cm |
+| Lowest pull in a cable, all games | 38 N | 90 N | 30 N |
+| Highest pull in a cable, all games | 223 N | 191 N | 226 N |
 
-A camera that never moves still scores 3 moves a minute, from the noise of its sensors. The first two hang beside the court.
-
-`above` loses the ball mostly while it turns round: a change of ends takes it about 180 degrees, `side` about 60.
-A camera at the same places that knew where everybody is had the ball in the picture 94 to 95% of the time (10 games),
-so about half of what is missing comes from deciding too late.
+Versions before this one moved more and did no better, in the same games. One that swayed over the court with play and turned after the
+ball had it in the picture 90% of the time and stood still 48%. One that flew along with the ball had 45% and 48%.
 
 Changes to `above`, 40 games of 1 minute each:
 
 | Change | Ball in the picture | Still | Note |
 |---|---|---|---|
-| none | 91% | 48% | |
-| 70 degree lens instead of 84 | 88% | 37% | a half no longer fits |
-| Stays in the middle (`sway` 0) | 91% | 51% | going side to side is for the look of it, it doesn't find the ball more often |
-| 1.3 m lower | 91% | 48% | cables down to 13 N |
-| 5 pictures a second, results 0.22 s late | 88% | 49% | |
-| Ball found 40% less often | 90% | 49% | |
-| Fly at half the speed | 91% | 47% | turning matters more than flying |
-| Winches turn 5% less than told | 91% | 46% | |
-| Encoder zeros 2 cm off instead of 4 mm | 90% | 47% | up to 31 cm from the planned place, cables up to 264 N |
-| Cables three times as stretchy | 91% | 48% | |
-| Gimbal angle 1 degree off instead of 0.15, slowly changing | 90% | 9% | the picture wanders all the time |
-| 40 spectators | 92% | 47% | |
+| none | 94% | 69% | |
+| 70 degree lens instead of 84 | 87% | 69% | a half no longer fits |
+| Stations over the middle of the court (y 7.5) | 80% | 36% | has to swing out to turn |
+| Turn at half the speed | 90% | 67% | |
+| Fly at half the speed | 93% | 58% | turning matters more than flying |
+| 5 pictures a second, results 0.22 s late | 93% | 69% | |
+| Ball found 40% less often | 94% | 70% | |
+| Winches turn 5% less than told | 94% | 69% | |
+| Encoder zeros 2 cm off instead of 4 mm | 95% | 70% | up to 32 cm from the planned place, cables up to 220 N |
+| Cables three times as stretchy | 94% | 69% | |
+| Gimbal angle 1 degree off instead of 0.15, slowly changing | 94% | 13% | the picture wanders all the time |
+| 40 spectators | 94% | 69% | |
 
-`side` reacted much the same in an earlier version, except for the lens (95% to 85%) and when it hung 1 m inside the
-sideline (82%).
-
-Rendered pictures, with the real ball and people networks: with `above`, five games of 26 s had the ball in the picture 86 to
-100% of the time (mean 94%), the camera still 46%. One of them was first at 65%, and was used to fix how a wrong change of half is
-handled. The ball network found the ball in only 17 to 63% of the pictures where it could be seen: from above it is small and has
-the colour of a wooden floor behind it. The players carry it through most of that. An earlier version of `side` had 87 to 99%.
+Rendered pictures, with the real ball and people networks: with `above`, five games of 26 s had the ball in the picture 92 to
+100% of the time (mean 97%), the camera still 70%. The ball network found the ball in only 21 to 72% of the pictures where it
+could be seen: from above it is small and has the colour of a wooden floor behind it. The players carry it through most of that.
 
 ## Known gaps
 
 - The hardware: winches, cables, pulleys, gimbal, lens. All values marked ASSUMED in `overcam/config.py` follow from a choice.
 - The pulleys are assumed 8.5 m up, two of them 4.3 m outside the sideline. Measure the gym first; `rig.anchors` and the
-  two pictures (`director.above_eye`, `director.above_aim`) go together, and the config is checked at the start.
+  stations go together, and the config is checked at the start.
 - Finding the encoder zeros is not part of this. 2 cm is about as bad as it may be.
 - The ball network was not trained on pictures from above. That is the first thing to improve.
-- On a fast break the picture swings over at up to 90 deg/s. A lower `director.turn_speed` (`aim_speed` for `side`) is calmer but loses the ball for longer.
-- Fast breaks: it loses the ball for up to 3 s in a typical game, 1.6 s with `side`.
+- When play changes ends the picture swings over at up to 60 deg/s (`director.turn_speed`).
+- Fast breaks: it loses the ball for up to 3 s in a typical game, 2 s with `side`.
 - Close-ups. The lens doesn't zoom, and the ball is about 19 pixels wide.
