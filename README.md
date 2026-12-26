@@ -40,6 +40,7 @@ and sweep worked out from the distance to the catch point.
 | `passer/hardware/ps100.py` | Modbus RTU driver, plus a simulated drive for dry runs |
 | `passer/launcher.py` | Fire, return and reload cycle, on its own thread |
 | `passer/tools/` | `plan_pass`, `ps100_cli`, `list_cameras` |
+| `rebounder/` | Rebound tracking and interception for the ball-collecting robot, simulation only so far: see `docs/rebounder.md` |
 | `webcam tracker test/` | Original MacBook prototype (kept for reference) |
 | `docs/ps100.md` | PS100 drive: wiring, settings, registers, alarm codes, bench status |
 | `docs/manuals/` | PS100 manuals (PDF, Chinese) |
