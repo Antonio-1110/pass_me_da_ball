@@ -56,7 +56,7 @@ class Plant:
 
     def __init__(self, cfg: Config, s: Setup, rng: np.random.Generator):
         self.rig, self.s, self.r = Rig(cfg.rig), s, rng
-        self.p = np.array(cfg.director.wide_eye, float)
+        self.p = np.array(cfg.director.wide()[0], float)
         self.v = np.zeros(3)
         self.tension = self.rig.tensions(self.p)
         self.out = self.rig.paid_out(self.p, self.tension)
@@ -145,7 +145,7 @@ def chase(cam: OverheadCamera, gap=(0.0, -7.0)) -> None:
     """For comparison: always fly to the same place next to the ball and look at it."""
     d = cam.director
 
-    def update(now, eye, ball, ball_x, trust=1.0, fresh=True):
+    def update(now, eye, ball, ball_at, trust=1.0, fresh=True):
         b = cam.picker.ball
         if b is not None and now - b.seen < 0.4:
             p = cam._ball_point(cam._track_eye, b, *b.at(now)[:2])
@@ -157,7 +157,7 @@ def chase(cam: OverheadCamera, gap=(0.0, -7.0)) -> None:
 
 def play(seed: int, seconds: float = 120.0, cfg: Optional[Config] = None, setup: Optional[Setup] = None,
          mode: str = "director") -> np.ndarray:
-    """One game. mode: director, chaser, or fixed (stays at the wide picture). One row of COLUMNS per control step."""
+    """One game. mode: director, chaser, or fixed (stays at the wide picture; both for style "side"). One row of COLUMNS per control step."""
     cfg, setup = cfg or Config(), setup or Setup()
     cam = OverheadCamera(cfg, detect=False)
     if mode == "chaser":
@@ -214,6 +214,7 @@ def score(rows: np.ndarray) -> dict:
             "longest without ball s": longest / HZ,
             "players in picture %": 100 * np.mean(q["players"]),
             "camera still %": 100 * np.mean(~moving),
+            "camera not turning %": 100 * np.mean(q["turn"] <= 1.0),
             "moves /min": moves / minutes,
             "degrees turned /min": np.sum(q["turn"]) / HZ / minutes,
             "metres flown /min": np.sum(q["speed"]) / HZ / minutes,
@@ -244,7 +245,12 @@ def main() -> None:
     ap.add_argument("--seconds", type=float, default=120)
     ap.add_argument("--first", type=int, default=1000)
     a = ap.parse_args()
-    res = {m: trial(range(a.first, a.first + a.games), a.seconds, mode=m) for m in ("fixed", "chaser", "director")}
+    res = {}
+    for name, style, mode in (("fixed", "side", "fixed"), ("chaser", "side", "chaser"), ("side", "side", "director"),
+                              ("above", "above", "director")):
+        cfg = Config()
+        cfg.director.style = style
+        res[name] = trial(range(a.first, a.first + a.games), a.seconds, cfg, mode=mode)
     print(f"{'':28}" + "".join(f"{m:>10}" for m in res))
     for k in res["fixed"]:
         print(f"{k:28}" + "".join(f"{res[m][k]:10.1f}" for m in res))

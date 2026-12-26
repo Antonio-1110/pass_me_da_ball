@@ -30,6 +30,7 @@ class Shot:
     aim: Optional[np.ndarray]
     view: str                        # "right", "left" or "wide"
     why: str                         # "ball", "players", "search" or "nothing"
+    look: Optional[Tuple[float, float]] = None        # pan and tilt, while it turns round: instead of `aim`
 
 
 class Smooth:
@@ -57,6 +58,10 @@ class Director:
         self.half = 0
         self.players: Optional[float] = None          # middle of the players along the court
         self._t_players = -math.inf
+        self.players_y = court.width / 2
+        self._sway = Smooth(cfg.sway_s)
+        self._y = court.width / 2                     # "above": where across the court it hangs
+        self._swaying = False
         self.play: Optional[float] = None
         self.drift = 0.0
         self._play, self._ball = Smooth(cfg.side_s), Smooth(cfg.side_s)
@@ -68,9 +73,10 @@ class Director:
         self._t_out = -math.inf
 
     def shot(self, half: int) -> Tuple[np.ndarray, np.ndarray]:
+        c, above = self.c, self.c.style == "above"
         if half == 0:
-            return np.array(self.c.wide_eye, float), np.array(self.c.wide_aim, float)
-        eye, aim = np.array(self.c.eye, float), np.array(self.c.aim, float)
+            return tuple(np.array(p, float) for p in c.wide())
+        eye, aim = np.array(c.above_eye if above else c.eye, float), np.array(c.above_aim if above else c.aim, float)
         if half < 0:
             eye[0], aim[0] = self.court.length - eye[0], self.court.length - aim[0]
         return eye, aim
@@ -78,9 +84,10 @@ class Director:
     def see_players(self, t: float, feet: Sequence[np.ndarray]) -> None:
         """feet: where people stand. Everybody who is not on the court is left out."""
         m = self.court.margin
-        x = [p[0] for p in feet if -m < p[0] < self.court.length + m and -m < p[1] < self.court.width + m]
-        if len(x) < self.c.min_players:
+        on = [p for p in feet if -m < p[0] < self.court.length + m and -m < p[1] < self.court.width + m]
+        if len(on) < self.c.min_players:
             return
+        x, self.players_y = [p[0] for p in on], float(np.median([p[1] for p in on]))
         middle, dt = float(np.median(x)), t - self._t_players
         if self.players is None or dt > 3:
             self.players = middle
@@ -108,13 +115,14 @@ class Director:
             if gone:
                 self.half, self._t_half = -self.half, now
 
-    def update(self, now: float, eye: np.ndarray, ball: Optional[Tuple[float, float]], ball_x: Optional[float],
+    def update(self, now: float, eye: np.ndarray, ball: Optional[Tuple[float, float]],
+               ball_at: Optional[Tuple[float, float]],
                trust: float = 1.0, fresh: bool = True) -> Shot:
         """
-        eye: where the camera is. ball: its direction from there. ball_x: how far along the court it is.
+        eye: where the camera is. ball: its direction from there. ball_at: where on the court it is, x and y.
         trust: 1 just seen, falls to 0 when it has been out of sight for long.
         """
-        c = self.c
+        c, ball_x = self.c, None if ball_at is None else ball_at[0]
         if not fresh:
             self._t_play = now
             return Shot(None, None, HALVES[self.half], "nothing")
@@ -122,11 +130,21 @@ class Director:
         if ball is not None and players is not None and abs(ball_x - players) > c.near_m:
             ball = None                               # so far from everybody: not the game ball
         if ball is None and players is None:
+            to = self.shot(self.half)[0]
+            if self.half and self._turning(eye, to):  # wait until it has seen the half it is turning to
+                self._t_play = now
+                return self._turn(eye, to, None, "search")
             return self._search(now)
         self._t_play, self._crossed = now, False
         play = ball_x if players is None else players
         self._choose(play, ball_x if ball is not None and trust > 0.5 else None, now)
         to, home = self.shot(self.half)
+        if c.style == "above":
+            seen = ball if ball is not None and trust > 0.5 else None
+            to, home = self._above(now, eye, to, home, None if seen is None else ball_at[1])
+            if self._turning(eye, to):
+                self._aim, self._t_out, self._ran = None, -math.inf, self.leaving()
+                return self._turn(eye, to, seen, "ball" if ball is not None else "players")
         aim = home
         self._ran = self.leaving()
         if ball is not None and trust > 0.5:
@@ -137,9 +155,39 @@ class Director:
                 self._aim = None
         return Shot(to, aim, HALVES[self.half], "ball" if ball is not None else "players")
 
+    def _turning(self, eye, to) -> bool:
+        return self.c.style == "above" and abs(to[0] - eye[0]) > self.c.turned_m
+
+    def _turn(self, eye, to, ball, why: str) -> Shot:
+        """
+        Round to the other end: out to the near side and with the far side in the picture, so that play passes in
+        front of the camera and never under it.
+        """
+        c, home = self.c, self.shot(self.half)
+        az, el, _ = direction(*home)
+        look = (az, -el)
+        if ball is not None and abs(ball[0]) < abs(az):    # not for one that is behind it: that way is the long way round
+            look = self._angles(az, -el, ball, c.travel_zone)
+        return Shot(np.array([to[0], c.turn_y, to[2]]), None, HALVES[self.half], why, look)
+
+    def _above(self, now: float, eye, to, home, ball_y: Optional[float]) -> Tuple[np.ndarray, np.ndarray]:
+        """Side to side with play."""
+        c, mid = self.c, self.court.width / 2
+        y = self._sway.add(now, self.players_y if ball_y is None else (self.players_y + ball_y) / 2)
+        want = mid + min(max(c.sway * (y - mid), -c.sway_m), c.sway_m)
+        # Once it moves it goes all the way, until play stays where it is.
+        self._swaying = abs(want - self._y) > c.slack_m or self._swaying and abs(self._sway.v) > 0.3
+        if self._swaying:
+            self._y = want
+        to, home = to.copy(), home.copy()
+        to[1] = self._y
+        home[1] += 0.5 * (self._y - mid)
+        home[:2] += (eye - to)[:2]                    # the direction it looks in there, already on the way
+        return to, home
+
     def _keep(self, now: float, eye, to, home, ball) -> np.ndarray:
         c = self.c
-        if np.linalg.norm(to - eye) > 1.5 or self.half * self.drift < -c.follow_mps:
+        if abs(to[0] - eye[0]) > 1.5 or self.half * self.drift < -c.follow_mps:
             self._aim, self._t_out = None, -math.inf
             return self._shift(eye, home, ball, c.travel_zone)
         held = home if self._aim is None else self._aim
@@ -157,8 +205,14 @@ class Director:
 
     def _shift(self, eye, aim, ball, zone: float) -> np.ndarray:
         """The point nearest to `aim` that has the ball within `zone` when the camera looks at it."""
-        az, el, far = direction(eye, aim)
-        pan, tilt = az, -el
+        az, el, _ = direction(eye, aim)
+        pan, tilt = self._angles(az, -el, ball, zone)
+        p = floor(eye, pan, -tilt, aim[2])
+        return aim if p is None else p
+
+    def _angles(self, pan: float, tilt: float, ball, zone: float) -> Tuple[float, float]:
+        """The nearest pan and tilt that have the ball within `zone`."""
+        az, el = pan, -tilt
         for _ in range(3):
             x, y = self.view.share(*ball, pan, tilt)
             if max(abs(x), abs(y)) > 1.5:             # way out: straight to it, then fine
@@ -170,9 +224,7 @@ class Director:
                 continue
             pan += self.view.half_w * (x - max(min(x, zone), -zone))
             tilt += self.view.half_h * (y - max(min(y, zone), -zone))
-        tilt = min(max(tilt, max(self.g.min_tilt, 8.0)), self.g.max_tilt)
-        p = floor(eye, pan, -tilt, aim[2])
-        return aim if p is None else p
+        return min(max(pan, -self.g.max_pan), self.g.max_pan), min(max(tilt, self.g.min_tilt, 8.0), self.g.max_tilt)
 
     def _search(self, now: float) -> Shot:
         """

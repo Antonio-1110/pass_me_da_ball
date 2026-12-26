@@ -11,11 +11,17 @@ from overcam.sim import COLUMNS, Plant, Setup, play, score
 from overcam.view import View, direction, floor
 from rebounder.tracker import Detection
 
+def side():
+    c = Config()
+    c.director.style = "side"
+    return c
+
+
 COL = {k: i for i, k in enumerate(COLUMNS)}
 
 
 def test_pixels_and_directions():
-    v = View(Config().view)
+    v = View(side().view)
     for az, el, pan, tilt in ((12.0, -29.0, 0.0, 35.0), (-31.0, -4.0, -20.0, 10.0), (60.0, -70.0, 45.0, 60.0)):
         assert v.direction(*v.pixel(az, el, pan, tilt), pan, tilt) == pytest.approx((az, el))
     assert v.pixel(10, -30, 0, 30)[0] > v.w / 2                 # + is right
@@ -31,7 +37,7 @@ def test_a_line_of_sight_comes_down_where_the_thing_is():
 
 # -- rig ----------------------------------------------------------------------
 def test_cables_carry_the_weight_within_their_limits():
-    c = Config().rig
+    c = side().rig
     rig = Rig(c)
     for p in ((16, -2, 6.8), (5, 13, 5.5), (14, 6, 7.2)):
         for accel in ((0, 0, 0), (1.2, -0.5, 0.3)):
@@ -42,14 +48,14 @@ def test_cables_carry_the_weight_within_their_limits():
 
 
 def test_place_from_cable_lengths():
-    rig = Rig(Config().rig)
+    rig = Rig(side().rig)
     p = np.array([9.0, 3.0, 6.1])
     t = rig.tensions(p)
     assert rig.locate(rig.paid_out(p, t), t, (14, 0, 7)) == pytest.approx(p, abs=1e-6)
 
 
 def test_winch_speeds_move_the_camera_as_asked():
-    rig = Rig(Config().rig)
+    rig = Rig(side().rig)
     p, v, t = np.array([9.0, 3.0, 6.1]), np.array([1.0, -0.4, 0.2]), rig.tensions((9.0, 3.0, 6.1))
     after = rig.lines(p + v * 1e-4)[0]
     assert rig.line_speeds(p, v, t, t) == pytest.approx((after - rig.lines(p)[0]) / 1e-4, abs=1e-3)
@@ -58,22 +64,26 @@ def test_winch_speeds_move_the_camera_as_asked():
 
 
 def test_refuses_a_rig_that_cannot_hold_the_camera():
-    c = Config()
+    c = side()
     c.rig.low = (5.0, -4.0, 5.5)                                # right between two pulleys
     with pytest.raises(ValueError, match="cannot hold"):
         OverheadCamera(c, detect=False)
-    c = Config()
+    c = side()
     c.director.eye = (16.0, -2.0, 3.0)                          # down among the players
     with pytest.raises(ValueError, match="box"):
         OverheadCamera(c, detect=False)
-    c = Config()
+    with pytest.raises(ValueError, match="style"):
+        c = Config()
+        c.director.style = "below"
+        OverheadCamera(c, detect=False)
+    c = side()
     c.director.aim = (16.0, -2.0, 1.0)
     with pytest.raises(ValueError, match="across"):
         OverheadCamera(c, detect=False)
 
 
 def test_a_glide_is_gentle_and_does_not_overshoot():
-    c = Config().rig
+    c = side().rig
     g, x, speeds = Glide((0, 0, 0), c.max_speed, c.max_accel, c.gain, c.ease_s), [], [np.zeros(3)]
     for _ in range(50 * 10):
         g.step((6.0, 0, 0), 0.02)
@@ -84,7 +94,7 @@ def test_a_glide_is_gentle_and_does_not_overshoot():
 
 
 def test_a_glide_stays_in_its_box_wherever_it_is_sent():
-    c, r = Config().rig, np.random.default_rng(0)
+    c, r = side().rig, np.random.default_rng(0)
     low, high = np.array(c.low), np.array(c.high)
     g, out = Glide((14, 0, 6.5), c.max_speed, c.max_accel, c.gain, c.ease_s, (low, high)), 0.0
     for i in range(50 * 600):
@@ -97,7 +107,7 @@ def test_a_glide_stays_in_its_box_wherever_it_is_sent():
 
 # -- director -----------------------------------------------------------------
 def director():
-    c = Config()
+    c = side()
     return Director(c.director, c.court, c.gimbal, View(c.view))
 
 
@@ -137,24 +147,24 @@ def test_the_view_moves_only_as_far_as_the_ball_needs():
     d.see_players(0.0, feet(21.0))
     eye, home = d.shot(1)
     middle = direction(eye, home)[:2]
-    assert d.update(0.0, eye, middle, 20.0).aim == pytest.approx(home)
+    assert d.update(0.0, eye, middle, (20.0, 5.0)).aim == pytest.approx(home)
     far = direction(eye, (28.0, -0.5, 0.5))[:2]
     assert d._off(eye, home, far) > 1
-    aim = d.update(0.02, eye, far, 27.5).aim
+    aim = d.update(0.02, eye, far, (27.5, 0.0)).aim
     assert d._off(eye, aim, far) == pytest.approx(d.c.inner, abs=0.05)
-    held = d.update(0.04, eye, direction(eye, (27.8, -0.3, 0.5))[:2], 27.3).aim
+    held = d.update(0.04, eye, direction(eye, (27.8, -0.3, 0.5))[:2], (27.3, 0.0)).aim
     assert held == pytest.approx(aim)                           # and then stands still
     d.see_players(0.06, feet(21.0))
-    assert d.update(0.06, eye, middle, 20.0).aim == pytest.approx(aim)
+    assert d.update(0.06, eye, middle, (20.0, 5.0)).aim == pytest.approx(aim)
     d.see_players(1.2, feet(21.0))
-    assert d.update(1.2, eye, middle, 20.0).aim == pytest.approx(home)
+    assert d.update(1.2, eye, middle, (20.0, 5.0)).aim == pytest.approx(home)
 
 
 def test_a_ball_far_from_everybody_does_not_hold_the_camera():
     d = director()
     d.see_players(0.0, feet(22.0))
     eye, home = d.shot(1)
-    s = d.update(0.0, eye, direction(eye, (6.0, 12.0, 0.5))[:2], 6.0)
+    s = d.update(0.0, eye, direction(eye, (6.0, 12.0, 0.5))[:2], (6.0, 12.0))
     assert s.why == "players" and s.aim == pytest.approx(home)
 
 
@@ -166,9 +176,52 @@ def test_an_empty_half_means_play_is_in_the_other_one():
     assert {q.view for q in later} == {"wide", "right", "left"} and later[-1].view == "wide"
 
 
+# -- above the court ----------------------------------------------------------
+def test_above_goes_from_side_to_side_with_play():
+    c = Config()
+    d = Director(c.director, c.court, c.gimbal, View(c.view))
+    eye = d.shot(1)[0]
+    ys = []
+    for i in range(80):
+        y = 7.0 + (i % 3) if i < 40 else 13.0
+        d.see_players(i * 0.1, [np.array([20.0 + k, y, 0.0]) for k in range(4)])
+        ys.append(d.update(i * 0.1, eye, None, None).eye[1])
+    assert set(ys[:40]) == {7.5}                                # small moves of play don't move it
+    assert 10.5 < ys[-1] <= 7.5 + c.director.sway_m
+
+
+def test_above_turns_round_with_play_in_front_of_it():
+    cam, plant = hang(Config())
+
+    def players(x):
+        def boxes(pose):
+            out = []
+            for p in feet(x) + [np.array([x, 11.0, 0.0])]:
+                u, v = cam.view.pixel(*direction(pose.eye, p)[:2], pose.pan, pose.tilt)
+                if cam.view.inside(u, v):
+                    out.append((u - 20, v - 100, u + 20, v))
+            return [], out
+        return boxes
+    fly(cam, plant, 12, pictures=players(20.0))
+    assert plant.pan == pytest.approx(85, abs=8) and plant.p[0] == pytest.approx(9.5, abs=0.5) and plant.p[1] > 4
+    pans, ys, tilts = [], [], []
+    for k in range(100):
+        fly(cam, plant, 0.1, 12 + k / 10, players(max(20.0 - 0.6 * k, 6.0)))
+        pans.append(plant.pan)
+        ys.append(plant.p[1])
+        tilts.append(plant.tilt)
+    assert pans[-1] == pytest.approx(-90, abs=15) and plant.p[0] == pytest.approx(18.5, abs=0.5)
+    assert max(np.diff(pans)) < 3 and max(tilts) < 60           # one way round, and never looks straight down
+    assert min(ys) < 4 and ys[-1] > ys[int(np.argmin(np.abs(pans)))]
+
+
+def test_above_keeps_made_up_games_in_the_picture():
+    assert np.mean([score(play(k, 30))["ball in picture %"] for k in (3, 4)]) > 75
+
+
 # -- the whole thing ----------------------------------------------------------
 def hang(cfg=None):
-    cfg = cfg or Config()
+    cfg = cfg or side()
     cam = OverheadCamera(cfg, detect=False)
     return cam, Plant(cfg, Setup(), np.random.default_rng(0))
 
@@ -211,7 +264,7 @@ def test_flies_to_play_and_then_hangs_still():
 
 
 def test_no_pictures_no_flight():
-    cfg = Config()
+    cfg = side()
     cfg.director.eye = (21.0, -2.0, 6.8)
     cam, plant = hang(cfg)
     fly(cam, plant, 0.4, pictures=people_at(cam, 18.0))
@@ -266,9 +319,9 @@ def test_a_ball_beside_the_court_is_not_even_considered():
 
 
 def test_keeps_made_up_games_in_the_picture():
-    runs = [play(k, 30) for k in (1, 2)]
+    runs = [play(k, 30, side()) for k in (1, 2)]
     assert np.mean([score(r)["ball in picture %"] for r in runs]) > 80
-    c = Config().rig
+    c = side().rig
     for r in runs:
         assert r[:, COL["tmin"]].min() > 0 and r[:, COL["tmax"]].max() < c.max_tension
         assert r[:, COL["z"]].min() > c.low[2] - 0.1

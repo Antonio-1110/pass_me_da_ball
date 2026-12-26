@@ -8,17 +8,28 @@ has to pan and tilt. It uses the ball network from `rebounder/` and the ball tra
 
 ## What it does
 
-- **One steady picture for each half of the court.** While play stays in a half, the camera hangs still.
-- **One flight when play changes ends.** It flies along the sideline and turns as it goes. It starts when the players,
-  or the ball, are on their way to the other half, not when they get there.
+- **It hangs over the court behind the attack and looks at the basket.** One such picture for each half of the court.
+- **It goes from side to side with play**, up to 4 m from the middle, but only when play is more than 2 m off where it
+  hangs. Small moves of play don't move it.
+- **One flight when play changes ends.** It starts when the players, or the ball, are on their way to the other half, not
+  when they get there. The camera goes out to the near sideline and turns there, so play passes in front of it. If it
+  turned over the middle, play would pass under it, where it cannot follow.
 - **It turns in between only if the ball leaves the picture**, just far enough to have it back, and returns after.
-- **It stays over the same side of the court**, so left stays left for the viewer.
 - **Nobody in the picture:** the other half, then a wide picture from half court, then each half once, then it waits at
   the wide one and looks again every half minute.
 
-The two pictures are mirror images. By default the camera hangs 2 m outside the sideline, 6.8 m up and 2 m past half
-court. The far players are then 15 m away and nobody passes under the camera. Over the court itself (1 m inside
-the line) the same camera had the ball in the picture 82% of the time instead of 95%: play that runs below it is lost.
+By default it hangs 6.8 m up, 4.5 m behind the half court line as seen from the basket it looks at.
+
+### Two styles
+
+`director.style` picks where it hangs:
+
+- `above` (default): as described here.
+- `side`: 2 m outside the sideline, looking across the court. The two pictures are mirror images, left stays left for the
+  viewer, and it never goes from side to side.
+
+`side` is steadier and loses the ball less often, because a change of ends takes a third of the turning and nobody passes
+under the camera. `above` shows the play towards the basket, and the ball is nearly as large in the picture. See the results.
 
 ## How it works
 
@@ -36,7 +47,8 @@ picture ─► ball network ───► which find is the game ball ─┐
 - `rig.py` turns a movement into cable speeds, and cable lengths into a place. Four cables pull on a camera that three could hold.
   The spare pull is used to keep all of them tight, between 15 and 400 N.
 - `camera.py` puts it together. Pictures may be slow (10 a second); the motors get new speeds 50 times a second.
-- The pan and tilt aim at a point on the court, so they make up for the flight and for swinging.
+- The pan and tilt aim at a point on the court, so they make up for the flight and for swinging. While `above` flies, they
+  hold a direction instead: a point that moves over the court would pass under the camera and make it spin.
 
 ```python
 cam = OverheadCamera(load_config("my.yaml"))
@@ -60,20 +72,26 @@ qualified to check the anchors. Test it over an empty court.
 `python -m overcam.sim --first 2000`: 40 games of 2 minutes that nothing was tuned on, with the made-up games of
 `streamcam/sim.py`. The cables are springs, the winches lag, and encoders, load cells and gimbal have small errors.
 
-| | Never moves | Flies along with the ball | This |
-|---|---|---|---|
-| Ball in the picture | 52% | 46% | 95% |
-| Longest time without the ball, mean per game | 8.5 s | 23.4 s | 1.9 s |
-| Players in the picture | 58% | 42% | 94% |
-| Camera stands still | 98% | 48% | 66% |
-| Moves per minute | 3.0 | 3.7 | 8.6 |
-| Degrees turned per minute | 25 | 562 | 391 |
-| Metres flown per minute | 0 | 40 | 15 |
-| Furthest from the planned path, all games | 7 cm | 13 cm | 8 cm |
-| Lowest pull in a cable, all games | 42 N | 20 N | 31 N |
-| Highest pull in a cable, all games | 253 N | 253 N | 251 N |
+| | Never moves | Flies along with the ball | `side` | `above` |
+|---|---|---|---|---|
+| Ball in the picture | 52% | 45% | 95% | 90% |
+| Longest time without the ball, mean per game | 8.5 s | 24.3 s | 2.2 s | 2.9 s |
+| Players in the picture | 58% | 42% | 95% | 89% |
+| Camera neither flies nor turns | 98% | 48% | 67% | 42% |
+| Camera does not turn | 98% | 49% | 67% | 65% |
+| Moves per minute | 3.0 | 3.6 | 8.2 | 3.8 |
+| Degrees turned per minute | 25 | 552 | 395 | 803 |
+| Metres flown per minute | 0 | 40 | 15 | 64 |
+| Width of the ball in the picture, pixels | 18 | 21 | 19 | 17 |
+| Furthest from the planned path, all games | 7 cm | 13 cm | 8 cm | 13 cm |
+| Lowest pull in a cable, all games | 42 N | 20 N | 31 N | 58 N |
+| Highest pull in a cable, all games | 253 N | 253 N | 251 N | 219 N |
 
-A camera that never moves still scores 3 moves a minute, from the noise of its sensors.
+A camera that never moves still scores 3 moves a minute, from the noise of its sensors. The first two hang beside the court.
+
+`above` loses the ball mostly while it turns round: a change of ends takes it about 180 degrees, `side` about 60.
+A camera at the same places that knew where everybody is had the ball in the picture 94 to 95% of the time (10 games),
+so about half of what is missing comes from deciding too late.
 
 Changes, 40 games of 1 minute each:
 

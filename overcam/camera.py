@@ -52,11 +52,16 @@ class OverheadCamera:
         self.view = View(cfg.view)
         self.rig = Rig(cfg.rig)
         self.rig.check()
-        for name in ("eye", "wide_eye"):
-            p = np.array(getattr(cfg.director, name), float)
+        c = cfg.director
+        if c.style not in ("side", "above"):
+            raise ValueError(f'director.style is "side" or "above", not "{c.style}"')
+        above = ("above_eye", "above_wide_eye") if c.style == "above" else ("eye", "wide_eye")
+        for name in above:
+            p = np.array(getattr(c, name), float)
             if not np.allclose(p, self.rig.clip(p)):
                 raise ValueError(f"director.{name} is outside the box the camera may fly in")
-        if min(cfg.director.aim[1] - cfg.director.eye[1], cfg.director.wide_aim[1] - cfg.director.wide_eye[1]) < 2:
+        across = c.wide()[1][1] - c.wide()[0][1]
+        if across < 2 or c.style == "side" and c.aim[1] - c.eye[1] < 2:
             raise ValueError("the camera has to look across the court: a point under it would make it spin around")
         self.picker = BallPicker(cfg.track)
         self.director = Director(cfg.director, cfg.court, cfg.gimbal, self.view)
@@ -68,6 +73,7 @@ class OverheadCamera:
         self.fault: Optional[str] = None
         self.path: Optional[Glide] = None             # planned flight
         self.aim: Optional[Glide] = None              # the point it looks at
+        self.angles: Optional[Glide] = None           # or, above the court, where it points
         self._poses: deque = deque(maxlen=150)        # (t, x, y, z, pan, tilt)
         self._track_eye: Optional[np.ndarray] = None  # the tracks' directions are from here
         self._rates = np.zeros(2)
@@ -182,13 +188,15 @@ class OverheadCamera:
         tension = np.asarray(s.tension, float)
         if not all(np.isfinite(q).all() for q in (s.paid_out, tension, s.pan, s.tilt)):
             return self._stop(now, "a sensor gives no number")
-        start = self.rig.clip(cfg.director.wide_eye) if self.path is None else self.path.p
+        start = self.rig.clip(cfg.director.wide()[0]) if self.path is None else self.path.p
         eye = self.rig.locate(s.paid_out, tension, start)
         if self.path is None:
             self.path = Glide(eye, r.max_speed, r.max_accel, r.gain, r.ease_s, (self.rig.low, self.rig.high))
             ahead = floor(eye, s.pan, -max(s.tilt, 8.0), cfg.director.aim[2])
             c = cfg.director
-            self.aim = Glide(c.wide_aim if ahead is None else ahead, c.aim_speed, c.aim_accel, c.aim_gain, c.aim_ease_s)
+            self.aim = Glide(c.wide()[1] if ahead is None else ahead, c.aim_speed, c.aim_accel, c.aim_gain, c.aim_ease_s)
+            if c.style == "above":
+                self.angles = Glide((s.pan, s.tilt, 0), c.turn_speed, c.turn_accel, c.turn_gain, c.aim_ease_s)
         self._poses.append((now, *eye, s.pan, s.tilt))
         if tension.max() > 1.25 * r.max_tension:
             return self._stop(now, "a cable pulls too hard")
@@ -201,7 +209,7 @@ class OverheadCamera:
 
         shot = self.shot = self._direct(now, eye)
         self.path.step(None if shot.eye is None else self.rig.clip(shot.eye), dt)
-        self.aim.step(shot.aim, dt)
+        self._look_at(shot, eye, dt)
         wanted = self.rig.tensions(self.path.p, self.path.a)
         # Where the winches would have the camera if the cables pulled as planned. Correcting the measured
         # place instead would chase the bounce of the cables, late, and make it grow.
@@ -212,21 +220,36 @@ class OverheadCamera:
         return Command(now, lines, pan, tilt, shot.view, shot.why, eye)
 
     def _direct(self, now: float, eye: np.ndarray) -> Shot:
-        b, way, x, trust = self.picker.ball, None, None, 0.0
+        b, way, at, trust = self.picker.ball, None, None, 0.0
         if b is not None:
             p = self._ball_point(self._track_eye, b, *b.at(now)[:2])
             way = direction(eye, p)[:2]
-            # How far along the court: as if it were dribbled. Its size in the picture is too rough for this, and
+            # Where on the court: as if it were dribbled. Its size in the picture is too rough for this, and
             # a shot only comes out too far on the side of the rim.
             dribbled = floor(eye, *way, 0.9)
-            x = float(min(max((p if dribbled is None else dribbled)[0], 0.0), self.cfg.court.length))
+            court = self.cfg.court
+            at = tuple(np.clip((p if dribbled is None else dribbled)[:2], 0.0, (court.length, court.width)))
             trust = min(max(1 - (now - b.seen - 0.3) / 0.6, 0.0), 1.0)
-        return self.director.update(now, eye, way, x, trust, now - self._t_seen < self.cfg.director.blind_s)
+        return self.director.update(now, eye, way, at, trust, now - self._t_seen < self.cfg.director.blind_s)
+
+    def _look_at(self, shot: Shot, eye: np.ndarray, dt: float) -> None:
+        """
+        Move the aim. From the side it is a point that glides over the court. Above the court such a point would
+        pass under the camera and make it spin: there the pan and tilt glide.
+        """
+        if self.angles is None:
+            self.aim.step(shot.aim, dt)
+            return
+        goal = shot.look
+        if goal is None and shot.aim is not None:
+            az, el, _ = direction(eye, shot.aim)
+            goal = (az, -el)
+        self.angles.step(None if goal is None else (*goal, 0.0), dt)
 
     def _gimbal(self, eye: np.ndarray, s: Sensors, dt: float) -> Tuple[float, float]:
         """Look at the aim, whatever the camera's flight and swing do."""
         g = self.cfg.gimbal
-        az, el, _ = direction(eye, self.aim.p)
+        az, el, _ = direction(eye, self.aim.p) if self.angles is None else (self.angles.p[0], -self.angles.p[1], 0)
         look = np.array([min(max(az, -g.max_pan), g.max_pan), min(max(-el, g.min_tilt), g.max_tilt)])
         moves = np.zeros(2) if self._look is None or dt <= 0 else (look - self._look) / dt
         self._look = look
