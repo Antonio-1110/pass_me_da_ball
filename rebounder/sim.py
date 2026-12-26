@@ -28,6 +28,7 @@ from .geometry import Camera
 from .locate import Locator
 from .odometry import Odometry
 from .tracker import Detection
+from .wide import WideCamera
 
 BOARD_X = 1.2
 WALLS = (-2.0, 30.0), (-9.5, 9.5)
@@ -203,6 +204,7 @@ class SimCamera:
     def __init__(self, cfg: Config, rng: np.random.Generator):
         self.rng, self.next = rng, rng.uniform(0, 1 / self.FPS)
         self.mount = Camera.on_robot(cfg.robot)
+        self.sides = WideCamera(cfg.wide).sides if cfg.wide.use else []
         self.rot_err = np.radians(rng.normal(0, 0.3, 3))
         self.pos_err = rng.normal(0, 0.02, 3)
         self.size_bias = rng.normal(1.0, 0.04)
@@ -251,11 +253,24 @@ class SimCamera:
 
     def boxes(self, pose, people: np.ndarray) -> list:
         """Boxes a person detector would draw. It misses more, the further away they are."""
-        cam, out = self.mount.at(pose), []
+        return self._boxes(self.mount.at(pose), people, (3, 10), (0.1, 0.7))
+
+    def wide_boxes(self, pose, people: np.ndarray) -> list:
+        """(camera on the robot, boxes) for the fisheye. Missed and false ones as on 300 rendered pictures."""
+        out = [(c, self._boxes(c.at(pose), people, (0.8, 1.5, 4, 6.5, 12), (0.2, 0.07, 0.07, 0.18, 0.7))) for c in self.sides]
+        if self.rng.random() < 0.09:
+            c, boxes = out[self.rng.integers(2)]
+            u, far = self.rng.uniform(0, c.size[0]), self.rng.uniform(1, 9)
+            y = c.cy + c.f * c.pos[2] / far
+            boxes.append((u - 0.25 * c.f / far, y - 1.7 * c.f / far, u + 0.25 * c.f / far, y))
+        return out
+
+    def _boxes(self, cam: Camera, people: np.ndarray, at, miss) -> list:
+        out = []
         w, h = cam.size
         for p in people:
             far = np.linalg.norm(p - cam.pos[:2])
-            if not cam.sees([*p, 0.62]) or self.rng.random() < np.interp(far, (3, 10), (0.1, 0.7)):
+            if not cam.sees([*p, 0.62]) or self.rng.random() < np.interp(far, at, miss):
                 continue
             (u, foot, half), (_, head, _) = cam.project(np.array([[*p, 0.0], [*p, 1.7]]), 0.25)
             n = self.rng.normal(0, 2 + 0.02 * (foot - head), 4)
@@ -363,6 +378,7 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
     res = Result()
     forecasts: list = []
     next_ctl = next_plan = next_people = next_kick = 0.0
+    next_wide = 0.1
     kicks = np.random.default_rng([seed, 4])
     t, dt, bump_at, frames = 0.0, RealBall.DT, -1.0, 0
 
@@ -398,6 +414,9 @@ def run_shot(seed: int, predictive: bool = True, cfg: Optional[Config] = None, l
         if things and avoid and t >= next_people:     # latency: seen now, used in 60 ms
             next_people += 0.2
             faces.append((t, cam.mount.at(pose + odo), cam.boxes(pose, things.people)))
+        if things and avoid and cfg.wide.use and t >= next_wide:         # in turn with the front camera
+            next_wide += 0.2
+            faces += [(t, c.at(pose + odo), b) for c, b in cam.wide_boxes(pose, things.people)]
         while faces and t >= faces[0][0] + latency:
             fetch.nav.see(*faces.popleft())
 

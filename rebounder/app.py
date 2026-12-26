@@ -22,6 +22,10 @@ landmarks.yaml:
 run.csv has one line per reading, no header: seconds since the first frame,
 metres travelled (mean of both wheels), gyro heading in degrees (+ is left).
 
+    # 4. with the fisheye for people beside the robot (wide.use: true in my.yaml),
+    #    recorded together with the front camera, frame by frame
+    python -m rebounder.app track front.yaml --config my.yaml --video shot.mp4 --wide-video wide.mp4 ...
+
 Each output line is JSON: the ball, the plan, and the wheel command. This only
 prints and sends; nothing here drives a motor.
 """
@@ -32,7 +36,7 @@ import argparse
 import json
 import math
 import socket
-from typing import Iterator, Tuple
+from typing import Iterator, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -46,6 +50,7 @@ from .fetch import Fetcher
 from .geometry import Camera
 from .locate import Locator
 from .odometry import Odometry
+from .wide import WideCamera
 
 
 def save_camera(cam: Camera, path: str) -> None:
@@ -122,15 +127,17 @@ class RebounderPipeline:
         self.mount, self.cfg = mount, cfg
         self.det = make_detector(cfg.detector)
         self.obstacles = ObstacleNet(cfg.detector) if cfg.detector.obstacle_model else None
+        self.wide = WideCamera(cfg.wide) if cfg.wide.use else None
         self._frames = 0
         self.fetch = Rounds(cfg) if cfg.dock.at else Fetcher(cfg)     # with a thrower: bring it back, too
         self.locator = Locator(cfg)
         self._last_pose = None
 
-    def step(self, t: float, frame: np.ndarray, odo: Odometry, holding: bool = False) -> dict:
+    def step(self, t: float, frame: np.ndarray, odo: Odometry, holding: bool = False,
+             wide: Optional[np.ndarray] = None) -> dict:
         """
         t: when the frame was CAPTURED. odo gets corrected if court lines or the thrower's tags
-        are in view. holding: a ball is in the pocket.
+        are in view. holding: a ball is in the pocket. wide: the fisheye's picture from the same time.
         """
         if self.locator.lost and not self.locator.correct(t, frame, self.mount, odo):
             return {"t": round(t, 3), "robot": None, "detections": 0, "ball": None, "plan": None,
@@ -144,8 +151,13 @@ class RebounderPipeline:
         self._last_pose = tuple(pose)
         dets = self.det.detect(frame, cam, tr.expect(t, cam), parked)
         fetch.see(t, cam, dets)
-        if self.obstacles and self._frames % self.cfg.detector.obstacle_every == 0:
+        every = max(self.cfg.detector.obstacle_every, 2 if self.wide else 1)
+        if self.obstacles and self._frames % every == 0:
             fetch.nav.see(t, cam, self.obstacles.detect(frame))
+        elif self.obstacles and self.wide and wide is not None and \
+                (self._frames + every // 2) % every == 0:          # in turn, never both in one frame
+            for side, boxes in self.wide.split(self.obstacles.detect(self.wide.unroll(wide))):
+                fetch.nav.see(t, side.at(pose), boxes)
         self._frames += 1
         fetch.think(t, pose, speed)
         v, w, *roller = fetch.run(t, pose, holding) if self.cfg.dock.at else fetch.command(t, pose)
@@ -192,6 +204,7 @@ def main(argv=None):
     src = r.add_mutually_exclusive_group(required=True)
     src.add_argument("--video")
     src.add_argument("--passer-config", help="live, using this file's camera section")
+    r.add_argument("--wide-video", help="the fisheye's recording, as many frames as --video")
     r.add_argument("--config", help="YAML with values that differ from rebounder/config.py")
     r.add_argument("--area", help="boundary and obstacles drawn with python -m rebounder.area")
     r.add_argument("--robot", type=float, nargs=3, metavar=("X", "Y", "DEG"),
@@ -208,6 +221,8 @@ def main(argv=None):
     check(cfg.nav.boundary, cfg.nav.fixed)
     if a.odometry and not a.video:
         raise SystemExit("--odometry goes with --video")
+    if a.wide_video and not (a.video and cfg.wide.use):
+        raise SystemExit("--wide-video goes with --video and wide.use: true in --config")
     if not a.robot and not cfg.dock.at:
         raise SystemExit("say where the robot is with --robot, or where the thrower is with dock in --config")
     x, y, deg = a.robot or (0.0, 0.0, 0.0)
@@ -219,6 +234,7 @@ def main(argv=None):
     if a.udp:
         host, port = a.udp.rsplit(":", 1)
         sock, addr = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), (host, int(port))
+    wides = video_frames(a.wide_video) if a.wide_video else None
     for t, frame in video_frames(a.video) if a.video else camera_frames(a.passer_config):
         if (frame.shape[1], frame.shape[0]) != tuple(cam.size):
             raise SystemExit(f"frames are {frame.shape[1]}x{frame.shape[0]} but the camera was "
@@ -226,7 +242,10 @@ def main(argv=None):
         while readings and odo.time <= t:     # up to the first reading after the frame
             rt, dist, deg = readings.pop(0)
             odo.update(rt, dist, math.radians(deg))
-        out = pipe.step(t, frame, odo)
+        wide = next(wides, (t, None))[1] if wides else None
+        if wide is not None and (wide.shape[1], wide.shape[0]) != tuple(cfg.wide.size):
+            raise SystemExit(f"the fisheye's frames are {wide.shape[1]}x{wide.shape[0]}, wide.size in the config is not")
+        out = pipe.step(t, frame, odo, wide=wide)
         line = json.dumps(out)
         print(line, flush=True)
         if sock:

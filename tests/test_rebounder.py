@@ -3,6 +3,7 @@ import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -10,7 +11,7 @@ import pytest
 
 from rebounder import area
 from rebounder.app import RebounderPipeline, calibrate, load_camera, main, save_camera
-from rebounder.config import RIM, Config, load_config
+from rebounder.config import RIM, Config, WideConfig, load_config
 from rebounder.deliver import Rounds
 from rebounder.dynamics import BallDynamics
 from rebounder.fetch import Fetcher
@@ -23,6 +24,7 @@ from rebounder.detector import BallDetector, BallNet, ObstacleNet
 from rebounder.search import Search
 from rebounder.sim import RealBall, _into_dock, random_shot, run_shot
 from rebounder.tracker import BallTracker, Detection
+from rebounder.wide import WideCamera
 
 R = 0.12
 HOME = (3.2, 3.0, -2.06)           # parked, facing the hoop
@@ -512,6 +514,46 @@ def test_pipeline_looks_round_for_the_thrower_when_it_starts_anywhere():
     out = pipe.step(0.1, _thrower_picture(MOUNT.at((4.6, 3.9, 3.0)), cfg.dock), odo, holding=True)
     assert out["robot"][:2] == pytest.approx((4.6, 3.9), abs=0.08)
     assert out["state"] == "bring" and out["roller"] == 1
+
+
+def test_fisheye_puts_people_beside_the_robot_where_they_stand():
+    wc = WideConfig(use=True, yaw_deg=4.0, pitch_deg=-6.0, roll_deg=3.0, dist=(-0.02, 0.003, 0.0, 0.0))
+    wide, pose = WideCamera(wc), (4.0, 1.0, 0.7)
+    yaw, pitch, roll = np.radians([wc.yaw_deg, wc.pitch_deg, wc.roll_deg])
+    ahead = np.array([np.cos(yaw) * np.cos(pitch), np.sin(yaw) * np.cos(pitch), np.sin(pitch)])
+    right = np.array([np.sin(yaw), -np.cos(yaw), 0.0])
+    down = np.cross(ahead, right)
+    right, down = np.cos(roll) * right + np.sin(roll) * down, np.cos(roll) * down - np.sin(roll) * right
+    for bearing in (-85, -50, -10, 30, 89):
+        a, d = np.radians(bearing), 2.5
+        frame = np.zeros((wc.size[1], wc.size[0], 3), np.uint8)
+        for z in np.linspace(0, 1.7, 400):                       # a white pole through a real lens
+            for side in np.linspace(-0.1, 0.1, 9):
+                ray = np.array([d * np.cos(a) - side * np.sin(a), d * np.sin(a) + side * np.cos(a), z - wc.z])
+                x, y, f = ray @ right, ray @ down, ray @ ahead
+                off = np.arctan2(np.hypot(x, y), f)
+                r = wc.f * off * (1 + wc.dist[0] * off ** 2 + wc.dist[1] * off ** 4) / np.hypot(x, y)
+                cv2.circle(frame, (int(wc.cx + r * x), int(wc.cy + r * y)), 2, (255, 255, 255), -1)
+        x, y, w, h = cv2.boundingRect((wide.unroll(frame)[..., 0] > 100).astype(np.uint8))
+        nav = Navigator(Config())
+        for cam, boxes in wide.split([(x, y, x + w, y + h)]):
+            nav.see(0.0, cam.at(pose), boxes)
+        b = a + pose[2]
+        at = np.array(pose[:2]) + wc.x * np.array([np.cos(pose[2]), np.sin(pose[2])]) + d * np.array([np.cos(b), np.sin(b)])
+        assert len(nav.people) == 1 and np.linalg.norm(nav.people[0].p - at) < 0.1, bearing
+
+
+def test_pipeline_uses_the_fisheye_for_people():
+    cfg = Config()
+    cfg.wide.use = True
+    pipe = RebounderPipeline(MOUNT, cfg)
+    pipe.obstacles = SimpleNamespace(detect=lambda im: [(100.0, 250.0, 180.0, 480.0)] if im.shape[1] == pipe.wide.size[0] else [])
+    dark, wide = np.zeros((864, 1536, 3), np.uint8), np.zeros((972, 1296, 3), np.uint8)
+    for k in range(4):
+        out = pipe.step(k / 30, dark, Odometry((3.0, 0.0, 0.0)), wide=wide)
+    assert len(out["in_the_way"]) == 1
+    x, y = out["in_the_way"][0]
+    assert y > 1.0 and abs(x - 3.0) < 1.0                        # to the left of the robot
 
 
 def test_reverses_slowly_and_not_into_somebody_it_saw_behind():

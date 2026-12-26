@@ -36,6 +36,7 @@ the app prints and sends the plan, nothing more.
 | `search.py` | Where to look when the ball is out of sight |
 | `fetch.py` | Puts those together for one ball. The simulator and the app both run this |
 | `deliver.py` | The whole round: fetch, take the ball to the thrower, let it go, wait for the next shot |
+| `wide.py` | A fisheye camera for people beside the robot |
 | `sim.py`, `evaluate.py` | Simulated shots, rim, cameras and robot; comparison table |
 | `app.py` | Calibrate a camera, then track from a video or live |
 
@@ -98,7 +99,7 @@ walk on for the first 3 s, or to have stopped anywhere on the way.
 
 - In the shots it costs about 0.7 s per ball; in 480 of them it fetched 452 of 466 balls within 60 s, before 456 of 467.
 - The side cameras are simulated only: the same type of camera at the same height, turned 80° left and right. The planner takes
-  people from any camera (`Navigator.see`), but `app.py` reads one. On the Pi, two more would cost time that is not measured.
+  people from any camera (`Navigator.see`). For the one wide camera `app.py` can read, see below.
 - Not repeated on rendered pictures.
 
 **How wide the view has to be.** Without the ball, 5.3 hours of driving among people who often head for the robot:
@@ -118,9 +119,33 @@ In 400 whole rounds with the ball and two people walking about, the robot drove 
 help there (also 7) and took 8 s longer per round, so it is not in the code. With a 182° view it was 4, all while reversing.
 It now reverses at 0.3 instead of 0.5 m/s, and not at all when somebody was last seen close behind. With both, 0 of 400
 at over 0.3 m/s and 4 slower touches while reversing, in the same time per round. With today's 102° and the new reversing it was 9,
-no real difference to 7. So what is left needs a wider view, not other software. The wide views were simulated as two
-more cameras for people only, turned 10, 30 or 40° to each side; a fisheye lens and what the network finds in its picture are not tested.
+no real difference to 7. So what is left needs a wider view, not other software. These wide views were simulated as two
+more cameras for people only, turned 10, 30 or 40° to each side.
 The simulated people never look where they walk and never step aside.
+
+**A fisheye for people** (`wide.py`, off unless `wide.use: true`). A second camera above the front one, for people only; the ball
+stays with the front camera. Its picture is unrolled onto a cylinder 190° wide, the network runs once on that, and the boxes go to
+the planner like the front camera's. The two cameras take turns, so no frame has two people searches. The defaults are for a 5 MP
+OV5647 module with a [220° lens](https://www.arducam.com/product/arducam-ultra-wide-angle-fisheye-5mp-ov5647-camera-for-raspberry-pi/)
+at 1296x972. The focal length is worked out from the lens's stated angle, not measured.
+
+What the stock network found in 300 rendered fisheye pictures from 25 scenes, people not hidden behind others:
+
+| Distance | Found |
+|---|---|
+| 0.6-1 m | 85 of 106 |
+| 1-2 m | 197 of 212 |
+| 2-4 m | 189 of 201 |
+| 4-9 m | 169 of 205 |
+
+Within 4 m that is 91%, the same beyond 45° to the side as in front. The position is typically 0.2 m off, and there were 26 false
+boxes in the 300 pictures. One picture takes 34 ms on the cloud machine.
+
+The same 400 rounds, simulated with about these miss rates and false boxes: 395 balls returned, no contact at over 0.3 m/s and 4 slower
+touches while reversing. The front camera alone drove into somebody in 9.
+
+- `app.py` reads the fisheye from a recording (`--wide-video`), not live yet.
+- Lens and pictures are simulated. A real one needs calibrating (`cv2.fisheye.calibrate`; its numbers go in `wide` in the config).
 
 **This is not a safety system.** The camera sees no floor nearer than 0.9 m, nothing to the side
 or behind, and the network misses people. Benches and posts that are not on the map are not seen at
@@ -388,6 +413,7 @@ What the setup has to provide: benches right against the wall, and the thrower w
   reads the hardware yet
 - A sensor in the robot's pocket (`holding`), and a signal from the thrower that the ball went in
 - Motor driver
+- Reading the fisheye live, see Obstacles
 - Telling the planner where the player is (`plan(..., player=)`)
 - A bumper switch and emergency stop, see Obstacles
 - Benches that are not on the map

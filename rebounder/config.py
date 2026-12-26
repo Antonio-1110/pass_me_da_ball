@@ -79,6 +79,28 @@ class RobotConfig:
 
 
 @dataclass
+class WideConfig:
+    """
+    The fisheye for people, on the mast above the front camera. ASSUMED: an OV5647
+    with a 220 degree lens at 1296 x 972, and its place. Calibrate your own.
+    """
+    use: bool = False
+    x: float = -0.03                 # relative to the axle
+    z: float = 0.70
+    yaw_deg: float = 0.0             # + is left, + is up, + is clockwise as the camera sees it
+    pitch_deg: float = 0.0
+    roll_deg: float = 0.0
+    size: tuple = (1296, 972)
+    f: float = 337.5                 # px per radian from the middle of the lens
+    cx: float = 648.0
+    cy: float = 486.0
+    dist: tuple = (0.0, 0.0, 0.0, 0.0)           # OpenCV's fisheye k1 to k4
+    view_deg: float = 190.0          # how much of it to search for people
+    up_deg: float = 45.0
+    down_deg: float = 45.0
+
+
+@dataclass
 class PlannerConfig:
     horizon_s: float = 8.0
     dt: float = 0.04
@@ -208,6 +230,7 @@ class Config:
     dynamics: DynamicsConfig = field(default_factory=DynamicsConfig)
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
     robot: RobotConfig = field(default_factory=RobotConfig)
+    wide: WideConfig = field(default_factory=WideConfig)
     planner: PlannerConfig = field(default_factory=PlannerConfig)
     nav: NavConfig = field(default_factory=NavConfig)
     detector: DetectorConfig = field(default_factory=DetectorConfig)

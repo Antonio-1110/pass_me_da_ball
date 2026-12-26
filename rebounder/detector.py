@@ -170,10 +170,10 @@ class ObstacleNet:
     def __init__(self, cfg: DetectorConfig):
         self.net = _Yolox(cfg.obstacle_model, self.CLASSES, cfg.obstacle_score)
 
-    def detect(self, bgr: np.ndarray) -> List[Tuple[float, float, float, float]]:
-        """Left, top, right, bottom in raw pixels."""
-        small = cv2.resize(bgr, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-        b = 2 * self.net(small)
+    def detect(self, bgr: np.ndarray, scale: float = 0.5) -> List[Tuple[float, float, float, float]]:
+        """Left, top, right, bottom in raw pixels. scale: search a smaller copy, which is faster."""
+        small = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale != 1 else bgr
+        b = self.net(small) / scale
         h, w = bgr.shape[:2]
         lo, hi = b[:, :2] - b[:, 2:] / 2, b[:, :2] + b[:, 2:] / 2
         return [tuple(map(float, q)) for q in
