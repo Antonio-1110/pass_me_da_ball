@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Overhead camera planner</title>
-<meta name="claude:search" content="A 3D planner for a camera on four cables above a basketball court. Drag each camera position and the point it looks at, see what the camera would see, check how much of the half it covers and whether the cables can hold it, play the flights between positions, and copy the settings as YAML. Shows a wooden court in a gym with orange, blue and grey markers. Also called a station editor, camera position editor or cable cam visualizer.">
+<meta name="claude:search" content="A 3D planner for a camera on four cables above a basketball court. Drag each camera position and the point it looks at, see what the camera would see, check how much of the half it covers and whether the cables can hold it, play the flights between positions over half court, and copy the settings as YAML. Shows a wooden court in a gym with orange, blue and grey markers. Also called a station editor, camera position editor or cable cam visualizer.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&display=swap">
 <style>
@@ -91,7 +91,7 @@ textarea{width:100%;min-height:196px;border:1px solid var(--line);border-radius:
   <ul id="checks"></ul>
   <p class="soft" id="red">Red floor is what this position misses. The players are only examples.</p>
   <h2>Changing the angle</h2>
-  <p class="soft">Each time play comes back to a half, the camera uses the next angle of that half.</p>
+  <p class="soft">Every change of ends goes over half court, and the camera stays there while play is held up in the middle. Each time play comes back to a half, it uses the next angle of that half.</p>
   <div class="f two"><label for="rotate">Also change after this many seconds in one half (0: never)</label><input type="number" id="rotate" min="0" max="120" step="1"></div>
   <h2>Save</h2>
   <div class="row"><button id="copy">Copy settings</button><button id="save" hidden>Save as file</button></div>
@@ -116,7 +116,7 @@ const GIMBAL = {pan: 130, low: 0, high: 80}, HALF = {1: 'right', '-1': 'left', 0
 const SETUP = {hfov: 84, mass: 5, pulley: 8.5, ends: 2.5, near: 4.3, far: 1.8, low: 5.5, high: 7.2, speed: 3.5};
 const BOX = {x: [5, 23], y: [-2.1, 13]};
 const THREE_ANGLES = [[10, 2, 6.8, 18.5, 7.5, 1], [14.5, -2, 6.8, 20, 6, 1], [9.5, 4.5, 6.8, 19, 7.5, 1]];
-const MID = [14, 2, 6.8, 14, 8, 1];
+const MID = [14, -2, 7.1, 14, 5, 1];
 const PRESETS = [['Three angles', THREE_ANGLES], ['One angle, behind the attack', [THREE_ANGLES[0]]], ['One angle, beside the court', [THREE_ANGLES[1]]]];
 const copyOf = x => JSON.parse(JSON.stringify(x));
 const fresh = () => copyOf({right: THREE_ANGLES, left: null, half: MID, rotate: 15, setup: SETUP});
@@ -189,7 +189,7 @@ class Glide {
   constructor(p, speed, accel, gain, ease, box) { Object.assign(this, {p: [...p], v: [0, 0, 0], a: [0, 0, 0], speed, accel, gain, ease, box}); }
   step(goal, dt) {
     const off = goal.map((g, i) => g - this.p[i]), d = Math.hypot(...off), A = this.accel;
-    const go = d > 1e-6 ? Math.min(this.speed, this.gain * d, Math.sqrt(1.2 * A * d)) / d : 0;
+    const go = d > 1e-6 ? Math.min(this.speed, this.gain * d, Math.sqrt(.9 * A * d)) / d : 0;
     let a = off.map((o, i) => 2 * (o * go - this.v[i]) / this.ease), b = [0, 0, 0];
     if (this.box) {
       b = this.v.map((v, i) => {
@@ -205,7 +205,7 @@ class Glide {
     for (let i = 0; i < 3; i++) { this.a[i] += f * (b[i] + a[i] * k - this.a[i]); this.v[i] += this.a[i] * dt; this.p[i] += this.v[i] * dt; }
   }
 }
-const flight = (s, p) => [new Glide(p.slice(0, 3), s.setup.speed, 1.6, 2, .35, box(s)), new Glide([...look(p), 0], 60, 240, 2, .35)];
+const flight = (s, p) => [new Glide(p.slice(0, 3), s.setup.speed, 1.6, 2, .35, box(s)), new Glide([...look(p), 0], 45, 70, 2, .35)];
 const arrived = (g, q) => Math.hypot(...q.slice(0, 3).map((v, i) => v - g[0].p[i])) < .1 && Math.hypot(...look(q).map((v, i) => v - g[1].p[i])) < 1.5;
 function flightTime(s, p, q) {
   const g = flight(s, p), aim = [...look(q), 0], to = q.slice(0, 3);
@@ -359,13 +359,13 @@ function show() {
   missed = c.missed;
   const seen = rims.filter(x => sees(p, [x, 7.5, 3.05], q.hfov)).length, bad = placeFault(S, p);
   const px = focal(q.hfov) * .24 / Math.max(...rims.map(x => direction(p, [x, 7.5, 1])[2])), [pan, tilt] = look(p);
-  const away = half ? placesOf(S, -half) : [...placesOf(S, 1), ...placesOf(S, -1)], longest = Math.max(...away.map(z => flightTime(S, p, z)));
+  const away = half ? [S.half] : [...placesOf(S, 1), ...placesOf(S, -1)], longest = Math.max(...away.map(z => flightTime(S, p, z)));
   const rows = [[half ? 'Part of its half in the picture' : 'Part of the court in the picture', Math.round(c.share * 100) + '%', half && c.share < .85],
     [half ? 'Basket in the picture' : 'Baskets in the picture', half ? (seen ? 'yes' : 'no') : `${seen} of 2`, half && !seen],
     ['Ball near the basket', Math.round(px) + ' pixels wide', px < 12],
     ['Pull in the cables', t ? `${Math.round(Math.min(...t))} to ${Math.round(Math.max(...t))} N` : 'too much', !t],
     ['Turned, looking down', `${Math.round(pan) + 0}°, ${Math.round(tilt)}°`, !!bad],
-    [half ? 'Longest flight to the other half' : 'Longest flight to a half', longest.toFixed(1) + ' s', longest > 8]];
+    [half ? 'Flight to half court' : 'Longest flight to a half', longest.toFixed(1) + ' s', longest > 8]];
   $('checks').innerHTML = rows.map(([a, b, w]) => `<li${w ? ' class="bad"' : ''}><span>${a}</span><b>${b}</b></li>`).join('');
   const all = faults(); $('copy').disabled = $('save').disabled = all.length > 0;
   if (all.length) say(all[0].replace(/\.$/, '') + '.', true); else if ($('said').className === 'err') say('Paste them in the chat, or save them as overhead.yaml for the controller.');
@@ -379,7 +379,7 @@ $('play').onclick = () => {
   if (playing) { stop(); show(); return; }
   if (faults().length) { $('now').textContent = faults()[0]; return; }
   const r = placesOf(S, 1), l = placesOf(S, -1), n = Math.max(r.length, l.length) * 2, tour = [];
-  for (let i = 0; i < n; i++) tour.push([1, i % r.length], [-1, i % l.length]);
+  for (let i = 0; i < n; i++) tour.push([1, i % r.length], [0, 0], [-1, i % l.length], [0, 0]);
   playing = {tour, k: 0, g: flight(S, r[0]), hang: 0, side: 1};
   $('play').setAttribute('aria-pressed', true); $('play').textContent = 'Stop';
 };
@@ -483,7 +483,7 @@ function build() {
     cams = []; for (const h of [1, -1, 0]) placesOf(S, h).forEach((p, i) => { const g = cam(colour[h]); pose(g, p, ...look(p)); if (h !== half || i !== no) g.scale.setScalar(.72); cams.push({h, i, p, g}); });
     const a = anchors(S); pulleys.forEach((m, i) => m.position.set(...a[i])); const p = here(), [lo, hi] = box(S);
     const c = i => [i & 1 ? hi[0] : lo[0], i & 2 ? hi[1] : lo[1], i & 4 ? hi[2] : lo[2]], e = []; for (let i = 0; i < 8; i++) for (const b of [1, 2, 4]) if (!(i & b)) e.push(c(i), c(i | b)); points(space, e);
-    points(route, half ? placesOf(S, -half).flatMap(q => [p.slice(0, 3), q.slice(0, 3)]) : []);
+    points(route, [...placesOf(S, 1), ...placesOf(S, -1)].filter(q => !half || q === p || String(q) === String(p)).flatMap(q => [S.half.slice(0, 3), q.slice(0, 3)]));
     points(drop, [p.slice(0, 3), [p[0], p[1], 0], p.slice(3), [p[3], p[4], 0]]); target.position.set(...p.slice(3)); rope.position.set(...p.slice(0, 3));
     const s = .25, v = missed.flatMap(([x, y]) => [[x - s, y - s], [x + s, y - s], [x + s, y + s], [x - s, y - s], [x + s, y + s], [x - s, y + s]].map(q => [...q, .03])); points(red, v);
     $('tags').innerHTML = cams.map(c => `<span class="${HALF[c.h]} ${c.h === half && c.i === no ? '' : 'off'}">${c.h === half && c.i === no ? nameOf(c.h, c.i) : c.h ? c.i + 1 : 'half court'}</span>`).join('') + '<span class="aim">looks at</span>';
@@ -496,7 +496,7 @@ function build() {
     const corner = (u, v, d) => { const ah = ct * f - v * st, dn = v * ct + f * st, n = d / Math.hypot(u, v, f); return [e[0] + (u * cp + ah * sp) * n, e[1] + (ah * cp - u * sp) * n, e[2] - dn * n]; };
     const q = [[-960, -540], [960, -540], [960, 540], [-960, 540]].map(([u, v]) => corner(u, v, 3.2)), s = []; q.forEach((c, i) => s.push([...e], c, c, q[(i + 1) % 4])); if (!g) s.push([...e], p.slice(3)); points(sight, s);
     points(cables, anchors(S).flatMap(a => [a, [e[0], e[1], e[2] + .25]]));
-    men.forEach(m => { const [a, b] = m.userData; m.position.set(14 + a * side + (1 - Math.abs(side)) * (b - 7.5) * .5, b, 0); }); ball.position.set(men[0].position.x + .35 * Math.sign(side), 7.2, 1);
+    men.forEach(m => { const [a, b] = m.userData; m.position.set(14 + a * side + (1 - Math.abs(side)) * (a - 7.8) * .9, b, 0); }); ball.position.set(men[0].position.x + .35 * Math.sign(side), 7.2, 1);
     lens.position.set(...e); lens.fov = 2 * Math.atan(540 / f) / rad; lens.updateProjectionMatrix(); lens.lookAt(...corner(0, 0, 10));
     const r = rects(), H = stage.clientHeight, paint = (c, b, fit) => { const y = H - b.y - b.h; gl.setViewport(b.x, y, b.w, b.h); gl.setScissor(b.x, y, b.w, b.h); gl.clear(); if (fit) { c.aspect = b.w / b.h; c.updateProjectionMatrix(); } gl.render(scene, c); };
     gl.setScissorTest(false); gl.setClearColor(css('--wall').trim() && getComputedStyle(stage).backgroundColor); gl.clear(); gl.setScissorTest(true);
@@ -510,14 +510,18 @@ function build() {
   function advance(dt) {
     const P = playing, [h, i] = P.tour[P.k], to = placesOf(S, h)[i]; owed += dt;
     while (owed > .02) { P.g[0].step(to.slice(0, 3), .02); P.g[1].step([...look(to), 0], .02); P.side += clamp(h - P.side, -.02 * .55, .02 * .55); owed -= .02; }
-    const there = arrived(P.g, to); $('now').textContent = (there ? '' : 'to ') + nameOf(h, i); if (there && (P.hang += dt) > 3) { P.hang = 0; P.k = (P.k + 1) % P.tour.length; }
+    const there = arrived(P.g, to); $('now').textContent = (there ? '' : 'to ') + nameOf(h, i); 
+    // every change goes over half court; the first of each pair stops there, as when play is held up, the second flies on
+    const on = !h && P.k % 4 === 3 && Math.abs(P.g[0].p[0] - to[0]) < 2;
+    if (on || there && (P.hang += dt) > 3) { P.hang = 0; P.k = (P.k + 1) % P.tour.length; }
   }
   function loop(t) { const dt = Math.min((t - last) / 1000, .1); last = t; if (playing) { advance(dt); dirty = true; } if (dirty) { dirty = false; draw(); } requestAnimationFrame(loop); }
   three = {rebuild, advance, draw}; requestAnimationFrame(loop);
 }
 function start(d) {
   if (!d?.S) { try { d = JSON.parse(localStorage.getItem('overhead-planner')); } catch {} }
-  if (d?.S && usable(d.S)) { S = d.S; half = [1, -1, 0].includes(d.half) ? d.half : 1; no = placesOf(S, half)[d.no] ? d.no : 0; }
+  if (d?.S && usable(d.S)) { S = d.S; if (String(S.half) === '14,2,6.8,14,8,1') S.half = [...MID];     // where half court was before
+    half = [1, -1, 0].includes(d.half) ? d.half : 1; no = placesOf(S, half)[d.no] ? d.no : 0; }
   try { build(); } catch (e) { console.error(e); const w = $('wait'); if (w) w.textContent = 'The 3D view could not start in this browser. The numbers and checks still work.'; }
   show();
 }

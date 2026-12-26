@@ -8,8 +8,11 @@ each time play comes there, and when play stays there for long.
 
     left 1 -> left 2 -> ... -> left 1        while play stays in the left half
     right 1 -> right 2 -> ... -> right 1     while play stays in the right half
-    left n <-> right m                       when play changes ends
-    half court                               at the start, and when nobody can be found
+    left n <-> half court <-> right m        when play changes ends
+    half court                               while play is held up there, at the start, and when nobody can be found
+
+A flight from one half to the other goes over half court. When play runs through, the camera is already
+told to fly on before it gets there, and doesn't stop.
 """
 
 from __future__ import annotations
@@ -64,6 +67,9 @@ class Director:
         self._play, self._ball = Smooth(cfg.side_s), Smooth(cfg.side_s)
         self._t_half = -math.inf
         self._t_play = 0.0
+        self._t_held = -math.inf
+        self._t_out = 0.0                             # last time play was close to half court, or this showed a half
+        self._middle = False                          # at half court because play is there
         self._ran = False                             # play was on its way to the other half
         self._crossed = False                         # gone there after it
         self._stop, self._t_stop = 0, 0.0             # looking for play: which stop of the tour, and there since when
@@ -92,12 +98,21 @@ class Director:
         self.play, self.drift = self._play.add(now, play), self._play.v
         if ball is not None:
             self._ball.add(now, ball)
+        if not (abs(self.play - mid) < c.held_m and abs(self.drift) < c.held_mps):
+            self._t_held = now                        # last time play was not held up at half court
+        if self.half:
+            self._t_out = now
+        else:
+            self._middle = True
+            to = self._out(ball, now)
+            if to:
+                self.half, self._t_half, self._t_right = to, now, now
+            return
         side = self.half * (self.play - mid)          # how far play is on the side that is shown
         if not (sure and side < -c.wrong_m and self.half * self.drift < c.leave_mps):
             self._t_right = now
-        if self.half == 0:
-            self.half = 1 if self.play > mid else -1  # a guess, so it may change its mind sooner
-            self._t_half = now - c.settle_s + c.first_s
+        if now - self._t_held > c.held_s and now - self._t_half > c.first_s:
+            self.half, self._middle = 0, True
         elif now - self._t_right > c.wrong_s:         # everybody is in the other half and stays there
             self.half, self._t_half, self._t_right = -self.half, now, now
         elif now - self._t_half > c.settle_s:
@@ -108,8 +123,19 @@ class Director:
             if ball is not None and not stay and self.half * self._ball.v < -c.leave_mps:
                 there = self._ball.x + c.ball_ahead_s * self._ball.v
                 gone |= self.half * (there - mid) < -c.ball_past_m
-            if gone:
-                self.half, self._t_half = -self.half, now
+            if gone:                                  # it may well be held up there, or turn back
+                self.half, self._middle = 0, True
+
+    def _out(self, ball: Optional[float], now: float) -> int:
+        """At half court: the half that play clearly goes to, 0 as long as it doesn't."""
+        c, mid = self.c, self.court.length / 2
+        off = self.play - mid
+        to = 1 if off > 0 else -1
+        if abs(off) < c.out_now_m:
+            self._t_out = now
+        if now - self._t_out < c.out_s and (abs(off) < c.out_now_m or to * (off + c.ahead_s * self.drift) < c.out_m):
+            return 0
+        return 0 if ball is not None and to * (self._ball.x - mid) < 0 else to
 
     def update(self, now: float, at: Optional[Key], ball: Optional[float], trust: float = 1.0,
                fresh: bool = True) -> Order:
@@ -157,10 +183,14 @@ class Director:
         if self.half and seeing != self.half:
             self._t_play = now                        # wait until it has seen the half it is flying to
         gone = now - self._t_play
+        if self._middle and self.half == 0 and gone > c.empty_s:      # it left half court unseen
+            self.half, self._middle = 1 if self.play + self.drift > self.court.length / 2 else -1, False
+            self._t_half, self._crossed, self._t_play = now, False, now
+            return self.half
         if self.half and not self._crossed and gone > (0.0 if self._ran else c.empty_s):
             self.half, self._t_half, self._crossed, self._t_play = -self.half, now, True, now
         elif self.half and gone >= c.lost_s:
-            self.half, self._t_half = 0, -math.inf
+            self.half, self._t_half, self._middle = 0, -math.inf, False
             self._stop, self._t_stop = 0, now
         if self.half:
             return self.half

@@ -22,7 +22,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from rebounder.tracker import Detection
-from streamcam.sim import FOUND, WIDTH, Game
+from streamcam.sim import FOUND, RIMS, WIDTH, Game
 from streamcam.sim import World as Side
 
 from .camera import OverheadCamera, Sensors
@@ -36,6 +36,7 @@ HZ = 50                                  # control steps per second
 
 @dataclass
 class Setup:
+    press: bool = False                  # games where the defence holds play up at half court
     fps: float = 10.0                    # pictures that get looked at
     latency_s: float = 0.12              # from the picture to its result
     false_per_frame: float = 0.10
@@ -95,12 +96,81 @@ class Plant:
         return Pose(self.p.copy(), self.pan, self.tilt)
 
 
+class Press(Game):
+    """
+    A game in which the defence often meets the offence at half court. For 6 to 14 s the ball is dribbled
+    and passed there, from one side of the line to the other, each defender close to his man. Now and then
+    it is stolen, and the other team is the one held up.
+    """
+
+    def __init__(self, rng: np.random.Generator):
+        super().__init__(rng)
+        self.until, self.again = -1.0, 5.0
+        self.place = np.zeros((5, 2))                 # of the offence, from the middle of the court towards its basket
+
+    @property
+    def pressing(self) -> bool:
+        return self.t < self.until
+
+    def _hold_up(self) -> None:
+        r = self.r
+        self.until = self.t + r.uniform(6, 14)
+        self.place = np.column_stack([r.permutation([-4.5, -2.0, 0.0, 2.5, 6.0]), r.permutation([-5.0, -2.5, 0.0, 2.5, 5.0])])
+        self.place[self.holder % 5] = 0.0
+        self.next_act = self.t + r.uniform(1, 3)
+
+    def step(self, dt: float) -> None:
+        r = self.r
+        if not self.pressing:
+            super().step(dt)
+            if self.t > self.again and self.holder is not None and abs(self.ball[0] - 14) < 2:
+                self._hold_up()
+            return
+        self.t += dt
+        self.wander += dt * (-0.4 * self.wander) + math.sqrt(dt) * r.normal(0, 1.6, (10, 2))
+        a, d = self.team * 5, 5 - self.team * 5
+        goal, pace = np.empty((10, 2)), np.full(10, 4.6)
+        goal[a:a + 5] = (14, 7.5) + self.place * (self.way, 1) + self.wander[a:a + 5]
+        gap = RIMS[self.way][:2] - self.p[a:a + 5]
+        goal[d:d + 5] = self.p[a:a + 5] + 1.2 * gap / np.linalg.norm(gap, axis=1, keepdims=True)
+        want = 1.6 * (goal - self.p)
+        n = np.linalg.norm(want, axis=1, keepdims=True)
+        want *= np.minimum(1, pace[:, None] / np.maximum(n, 1e-6))
+        dv = want - self.v
+        n = np.linalg.norm(dv, axis=1, keepdims=True)
+        self.v += dv * np.minimum(1, 5.0 * dt / np.maximum(n, 1e-6))
+        self.p = np.clip(self.p + self.v * dt, (-1, 0.3), (29, 14.7))
+        if self.holder is not None:
+            h = self.holder
+            self.phase += dt * 5.5
+            f = self.v[h] / max(np.linalg.norm(self.v[h]), 1.0)
+            self.ball = np.array([*(self.p[h] + 0.45 * f + (0.15, -0.25)), 0.12 + 0.85 * abs(math.cos(self.phase))])
+            if self.t > self.next_act and r.random() < 0.12:
+                self._turnover(d + int(np.argmin(np.linalg.norm(self.p[d:d + 5] - self.p[h], axis=1))), 0.7)
+                self.place = self.place * (-1, 1)     # everybody stays about where he is
+                self.next_act = self.t + r.uniform(1, 3)
+            elif self.t > self.next_act:
+                m = self._mate()
+                self.ball[2] = 1.4
+                T = max(np.linalg.norm(self.p[m] - self.p[h]) / r.uniform(8, 13), 0.15)
+                self._throw(np.array([*(self.p[m] + self.v[m] * T), 1.3]), T, m)
+                self.next_act = self.t + T + r.uniform(0.8, 3.5)
+        else:
+            p0, v0, t0, t1, to = self.flight
+            s = min(self.t, t1) - t0
+            self.ball = p0 + v0 * s - (0, 0, G * s * s / 2)
+            if self.t >= t1:
+                self.flight, self.holder = None, to
+        if not self.pressing:
+            self.shot_clock, self.again = self.t + r.uniform(5, 15), self.t + r.uniform(5, 20)
+
+
 class World(Side):
     """What the camera can see of a game."""
 
     def __init__(self, seed: int, setup: Setup):
         self.r = np.random.default_rng([seed, 1])
-        self.g = Game(np.random.default_rng([seed, 0]))
+        self.g = (Press if setup.press else Game)(np.random.default_rng([seed, 0]))
         self.s = setup
         r, n, b = self.r, setup.spectators, setup.spare_balls
         self.crowd = np.column_stack([r.uniform(0, 28, n), r.uniform(16.2, 17.2, n)])
@@ -139,7 +209,7 @@ class World(Side):
 
 
 COLUMNS = ("t", "x", "y", "z", "pan", "tilt", "ball_u", "ball_v", "players", "speed", "turn", "tmin", "tmax",
-           "off_path", "ball_px", "ball_x", "half")
+           "off_path", "ball_px", "ball_x", "half", "press")
 
 
 def play(seed: int, seconds: float = 120.0, cfg: Optional[Config] = None, setup: Optional[Setup] = None,
@@ -175,7 +245,8 @@ def play(seed: int, seconds: float = 120.0, cfg: Optional[Config] = None, setup:
         tension = plant.tension
         off = np.linalg.norm(cam.path.p - pose.eye) if cam.path is not None else 0.0
         rows.append((t, *pose.eye, *at, bu, bv, np.mean(seen), np.linalg.norm(plant.v), turn, tension.min(), tension.max(),
-                     off, 2 * view.f * 0.12 / dist, w.g.ball[0], cam.director.half))
+                     off, 2 * view.f * 0.12 / dist, w.g.ball[0], cam.director.half,
+                     getattr(w.g, "pressing", False)))
         if cam.fault:
             raise RuntimeError(f"game {seed}, {t:.2f} s: {cam.fault}")
     return np.array(rows)
@@ -228,6 +299,7 @@ def main() -> None:
     ap.add_argument("--games", type=int, default=40)
     ap.add_argument("--seconds", type=float, default=120)
     ap.add_argument("--first", type=int, default=1000)
+    ap.add_argument("--press", action="store_true", help="games where the defence holds play up at half court")
     ap.add_argument("--config", help="score your own settings, such as those from tools/overhead_planner.html")
     a = ap.parse_args()
     each = Config().director.right
@@ -237,7 +309,7 @@ def main() -> None:
         kinds = {"half court": (Config(), "fixed"), "1 angle": (Config(), "director"),
                  f"{len(each)} angles": (Config(), "director")}
         kinds["1 angle"][0].director.right = each[:1]
-    res = {k: trial(range(a.first, a.first + a.games), a.seconds, cfg, mode=mode) for k, (cfg, mode) in kinds.items()}
+    res = {k: trial(range(a.first, a.first + a.games), a.seconds, cfg, Setup(press=a.press), mode) for k, (cfg, mode) in kinds.items()}
     print(f"{'':28}" + "".join(f"{m:>12}" for m in res))
     for k in next(iter(res.values())):
         print(f"{k:28}" + "".join(f"{res[m][k]:12.1f}" for m in res))

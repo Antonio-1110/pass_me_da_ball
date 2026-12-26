@@ -72,22 +72,30 @@ class DirectorConfig:
         [14.5, -2.0, 6.8, 20.0, 6.0, 1.0],            # beside the court
         [9.5, 4.5, 6.8, 19.0, 7.5, 1.0]])             # further behind the attack, towards the middle
     left: list = field(default_factory=list)          # none: the mirror image of `right`
-    half_court: list = field(default_factory=lambda: [14.0, 2.0, 6.8, 14.0, 8.0, 1.0])
+    half_court: list = field(default_factory=lambda: [14.0, -2.0, 7.1, 14.0, 5.0, 1.0])
     # Every time play comes to a half it is shown from the next station of that half, and again after this long there.
     rotate_s: float = 15.0           # 0: only when play comes back
     calm_mps: float = 1.5            # not while play moves faster than this along the court
-    turn_speed: float = 60.0         # at most, during a flight: deg/s and deg/s2
-    turn_accel: float = 240.0
+    turn_speed: float = 45.0         # at most, during a flight: deg/s and deg/s2
+    turn_accel: float = 70.0
     gain: float = 2.0                # how sharply it brakes for a station
     ease_s: float = 0.35             # rounds off starts and stops of the turning
     there_m: float = 0.10            # this close to a station it has arrived ...
     there_deg: float = 1.5           # ... and looks nearly the right way
-    # Go to the other half once play moves that way and, going on for ahead_s, it or the ball would be past half court.
+    # Leave a half once play moves away and, going on for ahead_s, it or the ball would be past half court.
     ahead_s: float = 1.3
     ball_ahead_s: float = 0.3
     ball_past_m: float = 1.0         # the ball this far past it, players are never all on one side
     leave_mps: float = 0.8           # play moves towards the other half: at least this fast
     near_m: float = 9.0              # a ball further along the court from the middle of the players is not the game ball
+    # Every change goes over half court. It is also shown while play is held up there: ...
+    held_m: float = 4.5              # the middle of the players is this close to half court ...
+    held_mps: float = 1.5            # ... and moves slower than this along the court ...
+    held_s: float = 0.8              # ... for this long
+    # ... until play clearly leaves with the ball: the players are this far from half court, and going on for ahead_s would be
+    out_now_m: float = 4.0
+    out_m: float = 7.0
+    out_s: float = 2.0               # or they have been out_now_m away for this long
     settle_s: float = 4.0            # and don't change back within this long
     stay_m: float = 5.0              # players this far inside the half and not leaving: the ball alone changes nothing
     wrong_m: float = 3.0             # players this far inside the other half and not coming: it was a mistake, go back

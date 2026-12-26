@@ -123,7 +123,7 @@ class Glide:
             off = np.asarray(goal, float) - self.p
             d = float(np.linalg.norm(off))
             if d > 1e-6:
-                want = off / d * min(self.speed, self.gain * d, math.sqrt(1.2 * self.accel * d))
+                want = off / d * min(self.speed, self.gain * d, math.sqrt(0.9 * self.accel * d))
         a = 2 * (want - self.v) / self.ease
         brake = np.zeros(3)
         if self.box is not None:

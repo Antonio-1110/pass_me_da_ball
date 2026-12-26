@@ -164,7 +164,25 @@ THERE = list(np.arange(21, 7, -0.4))
 
 def test_the_states_of_a_change_of_ends():
     o = states(run(director(), RIGHT + THERE + [7.0] * 60))
-    assert o == ["to right 0", "right 0", "to left 0", "left 0"]
+    assert o == ["to right 0", "right 0", "to half court 0", "to left 0", "left 0"]
+
+
+def test_stays_at_half_court_while_play_is_held_up_there():
+    held = [14 + 2.5 * math.sin(i / 8) for i in range(200)]
+    o = states(run(director(), RIGHT + THERE[:18] + held + list(np.arange(14, 21, 0.4)) + [21.0] * 60))
+    assert o == ["to right 0", "right 0", "to half court 0", "half court 0", "to right 0", "right 0"]
+
+
+def test_the_ball_must_leave_half_court_too():
+    d = director()
+    for i in range(80):
+        d.see_players(i * 0.1, feet(19.0))
+        o = d.update(i * 0.1, (0, 0), 13.0)
+    assert o.to == (0, 0)
+    for i in range(80, 90):
+        d.see_players(i * 0.1, feet(19.0))
+        o = d.update(i * 0.1, (0, 0), 16.0)
+    assert o.to == (1, 0)
 
 
 def test_the_next_angle_each_time_play_comes_back():
@@ -183,8 +201,8 @@ def test_another_angle_when_play_stays_for_long():
 
 def test_no_new_angle_while_play_is_moving():
     d = director(2, rotate_s=5.0)
-    run(d, [16.0] * 75)
-    o = run(d, [16.0 + 0.25 * i for i in range(32)], start=7.5, at=(1, 0))
+    run(d, [18.8] * 75)
+    o = run(d, [18.8 + 0.25 * i for i in range(32)], start=7.5, at=(1, 0))
     assert states(o) == ["right 0"]
 
 
@@ -283,7 +301,7 @@ def test_flies_to_play_and_then_hangs_still():
     assert np.ptp(where, axis=0).max() < 0.01
 
 
-def test_a_flight_is_a_straight_line_and_turns_one_way():
+def test_a_change_of_ends_is_one_flight_that_turns_one_way():
     cam, plant = hang(one())
     fly(cam, plant, 10, pictures=people_at(cam, 20.0))
     track = []
@@ -292,9 +310,9 @@ def test_a_flight_is_a_straight_line_and_turns_one_way():
         track.append((*cam.path.p, cam.angles.p[0]))
     track, a, b = np.array(track), cam.stations[1, 0].eye, cam.stations[-1, 0].eye
     assert track[-1, :3] == pytest.approx(b, abs=0.05)
-    way = (b - a) / np.linalg.norm(b - a)
-    off = (track[:, :3] - a) - np.outer((track[:, :3] - a) @ way, way)
-    assert abs(off).max() < 0.02 and np.diff(track[:, 3]).max() < 0.3
+    assert np.diff(track[:, 0]).min() > -0.01 and np.diff(track[:, 3]).max() < 0.3
+    fast = np.diff(track[:, 0]) > 0.15                                 # it does not stop at half court
+    assert np.diff(np.flatnonzero(fast)).max() == 1
 
 
 def test_visits_every_angle():
@@ -319,7 +337,7 @@ def test_starts_from_wherever_it_hangs():
 
 def test_no_pictures_no_flight():
     cam, plant = hang(Config())
-    fly(cam, plant, 0.8, pictures=people_at(cam, 16.0))
+    fly(cam, plant, 0.8, pictures=people_at(cam, 20.0))
     cmds = fly(cam, plant, 4.2, 0.8)
     assert cmds[-1].state == "stopped"
     a = plant.p.copy()
